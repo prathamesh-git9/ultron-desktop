@@ -1,0 +1,17 @@
+.venv/
+__pycache__/
+.pytest_cache/
+.env
+.env.*
+*.log
+*.db*
+*.tmp
+*.bak
+*.bundle
+*.json
+*.toml
+*.yaml
+*.yml
+screens/
+private/
+proposals/

@@ -1,0 +1,281 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Ultron</title>
+<style>
+  :root { --red: #ff2a2a; --red2: #b31212; --fg: #ececec; --mut: #9a9a9a; }
+  * { box-sizing: border-box; margin: 0; }
+  html, body { background: #111115; color: var(--fg); overflow: hidden;
+    font: 14px/1.5 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; user-select: none; }
+  :root { --bar-height: 38px; }
+  #wrap { display: none; position: absolute; bottom: var(--bar-height); width: 100%; }
+  body.view-history #wrap { display: block; }
+  #bar { position: absolute; inset: auto 0 0; height: var(--bar-height); display: flex;
+    align-items: center; gap: 6px; padding: 0 6px 0 9px; background: #16161a; }
+  .field { min-width: 0; flex: 1; position: relative; }
+  #in, #ghost { color: #fff; background: transparent; width: 100%; border: 0; outline: 0;
+    font: inherit; caret-color: #ff3838; padding: 0; }
+  #in { position: relative; }
+  #in::placeholder { color: #aaaab2; }
+  #ghost { position: absolute; inset: 0; pointer-events: none; white-space: pre; overflow: hidden; color: #888895; }
+  #ghost span { visibility: hidden; }
+  #status { font-size: 11px; color: #c8c8d0; white-space: nowrap; }
+  #review { background: #522521; color: #ffd2be; border: 1px solid #a55043; border-radius: 12px;
+    padding: 3px 9px; font: 12px "Segoe UI"; cursor: pointer; }
+  #review[hidden] { display: none; }
+  #bar .ib { height: 29px; width: 29px; }
+  #bar .ib svg { width: 16px; height: 16px; }
+  #bar .logo { width: 25px; height: 25px; }
+  body.listening #mic { background: #dc2525; color: white; box-shadow: 0 0 0 var(--lvl,0px) #ff303044; }
+  body.view-history #bar { border-top: 1px solid #33333b; }
+  button:focus-visible { outline: 1px solid #ff7474; }
+
+  .head { display: flex; align-items: center; gap: 7px; padding: 8px 6px 4px 12px; }
+  .logo { width: 22px; height: 22px; flex: none; }
+  body.thinking .logo .eyes, body.working .logo .eyes { animation: burn 1s ease-in-out infinite; }
+  body.speaking .logo .eyes { animation: burn .45s ease-in-out infinite; }
+  body.paused .logo .halo, body.off .logo .halo { display: none; }
+  body.paused .logo .eyes polygon, body.off .logo .eyes polygon { fill: #80808a; }
+  .title { font-weight: 600; font-size: 13.5px; }
+  .state { font-size: 10.5px; color: var(--mut); letter-spacing: .12em; text-transform: uppercase; margin-left: 3px; }
+  .grow { flex: 1; }
+  .ib { width: 27px; height: 27px; border-radius: 50%; border: 0; flex: none; background: transparent;
+    color: #a3a3aa; display: grid; place-items: center; cursor: pointer; }
+  .ib:hover { background: rgba(255, 42, 42, .16); color: #fff; }
+  .ib.on { color: var(--red); }
+  .ib svg { width: 14px; height: 14px; fill: currentColor; }
+  body.view-history #hist svg { transform: rotate(180deg); }
+
+  .power { display: none; margin: 4px 12px 8px; padding: 8px 12px; border-radius: 12px;
+    background: rgba(255,255,255,.04); border: 1px solid #2c2c2c; font-size: 13px; color: #cfcfcf;
+    align-items: center; justify-content: space-between; gap: 10px; }
+  body.powered-down .power { display: flex; }
+
+  #log { overflow-y: auto; padding: 0 14px 10px; user-select: text; max-height: 330px; }
+  body.view-history #log { max-height: 445px; }
+  #log:empty::before { content: "Ask a question or press Ctrl+Alt+M to talk.";
+    display: block; color: #7d7d85; font-size: 12.5px; padding: 4px 0 2px; }
+  #log::-webkit-scrollbar { width: 5px; } #log::-webkit-scrollbar-thumb { background: #333; border-radius: 3px; }
+  .turn { padding: 2px 0; }
+  .turn + .turn { border-top: 1px solid rgba(255,255,255,.05); margin-top: 6px; padding-top: 6px; }
+  .msg { margin: 5px 0; white-space: pre-wrap; word-wrap: break-word; }
+  .me { color: #a9a9b1; font-size: 12.8px; }
+  .me::before { content: "You  "; color: #6f6f77; font-size: 11px; letter-spacing: .08em; }
+  .ai { color: #f2f2f2; border-left: 2px solid var(--red2); padding-left: 10px; }
+  .note { color: #b8b8bf; font-size: 13px; margin: 4px 0; }
+  code { background: rgba(255,255,255,.07); padding: 1px 5px; border-radius: 4px; font: 12.5px Consolas, monospace; }
+  .tool { font: 12px Consolas, monospace; color: #b06a6a; margin: 3px 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .err { color: #ff8a8a; font-size: 13px; margin: 5px 0; }
+  .approve { border: 1px solid var(--red2); background: rgba(40,6,6,.6); border-radius: 12px; padding: 10px 12px; margin: 6px 0; }
+  .approve pre { font: 12px Consolas, monospace; color: #ffb3b3; white-space: pre-wrap; margin: 6px 0 8px; }
+  .pill { background: rgba(255,255,255,.05); border: 1px solid #3a3a3a; color: #ddd; border-radius: 999px;
+    padding: 4px 12px; margin: 2px 6px 2px 0; cursor: pointer; font: inherit; font-size: 12.5px; }
+  .pill.go { border-color: var(--red2); color: #ff6b6b; }
+  .pill:hover { color: #fff; border-color: #666; }
+  @keyframes burn { 50% { filter: brightness(1.7) drop-shadow(0 0 2px #ff2a2a); } }
+</style>
+</head>
+<body class="idle view-compact">
+<div id="wrap">
+  <div class="head">
+
+    <span class="title">Ultron</span><span class="state" id="state">Ready</span>
+    <span class="grow"></span>
+    <button class="ib on" id="voice" title="Spoken replies">
+      <svg viewBox="0 0 24 24"><path d="M3 10v4h4l5 5V5L7 10H3zm13.5 2A4.5 4.5 0 0 0 14 8v8a4.5 4.5 0 0 0 2.5-4zM14 3.2v2.1a7 7 0 0 1 0 13.4v2.1a9 9 0 0 0 0-17.6z"/></svg>
+    </button>
+    <button class="ib" id="new" title="New chat">
+      <svg viewBox="0 0 24 24"><path d="M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z"/></svg>
+    </button>
+    <button class="ib" id="close" title="Close (Esc)">
+      <svg viewBox="0 0 24 24"><path d="M18.3 5.7 12 12l6.3 6.3-1.4 1.4L10.6 13.4 4.3 19.7 2.9 18.3 9.2 12 2.9 5.7l1.4-1.4 6.3 6.3 6.3-6.3z"/></svg>
+    </button>
+  </div>
+
+  <div class="power" id="power"><span id="powertext">Ultron is off.</span>
+    <button class="pill go" id="poweron">Turn on</button></div>
+
+  <div id="log"></div>
+</div>
+
+<div id="bar">
+  <!--LOGO--><svg class="logo" viewBox="0 0 100 100" aria-label="Ultron"><defs><linearGradient id="ul-lit" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ced3db"/><stop offset="1" stop-color="#787e88"/></linearGradient><linearGradient id="ul-shade" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#9298a2"/><stop offset="1" stop-color="#4a4f59"/></linearGradient><clipPath id="ul-left"><rect x="0" y="0" width="50" height="100"/></clipPath><filter id="ul-glow" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="3.2"/></filter></defs><polygon points="34,6 66,6 80,14 86,30 84,52 73,72 59,89 50,95 41,89 27,72 16,52 14,30 20,14" fill="url(#ul-shade)"/><polygon points="34,6 66,6 80,14 86,30 84,52 73,72 59,89 50,95 41,89 27,72 16,52 14,30 20,14" fill="url(#ul-lit)" clip-path="url(#ul-left)"/><radialGradient id="ul-spec" cx=".5" cy=".5" r=".5"><stop offset="0" stop-color="#fff" stop-opacity=".42"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></radialGradient><ellipse cx="37" cy="16" rx="17" ry="11" fill="url(#ul-spec)"/><polygon points="27,72 73,72 59,89 50,95 41,89" fill="#0a0c10" fill-opacity=".27"/><polygon points="15,32 48,41 47.5,55 21,50" fill="#1e2026"/><polygon points="85,32 52,41 52.5,55 79,50" fill="#1e2026"/><line x1="21" y1="50" x2="31" y2="72" stroke="#343840" stroke-width="1.2" stroke-opacity=".82"/><line x1="79" y1="50" x2="69" y2="72" stroke="#343840" stroke-width="1.2" stroke-opacity=".82"/><line x1="50" y1="7" x2="50" y2="40" stroke="#f0f2f6" stroke-width="1.2" stroke-opacity=".43"/><polygon points="35,72 65,72 62,75.5 38,75.5" fill="#160a0c"/><polygon points="34,6 66,6 80,14 86,30 84,52 73,72 59,89 50,95 41,89 27,72 16,52 14,30 20,14" fill="none" stroke="#101115" stroke-width="2.8" stroke-linejoin="round"/><g class="eyes"><g filter="url(#ul-glow)" class="halo"><polygon points="19,38 46,46.5 45,51.5 23,45" fill="#ff2626"/><polygon points="81,38 54,46.5 55,51.5 77,45" fill="#ff2626"/><polygon points="35,72 65,72 62,75.5 38,75.5" fill="#ff2626" fill-opacity=".45"/></g><polygon points="19,38 46,46.5 45,51.5 23,45" fill="#ff2626"/><polygon points="81,38 54,46.5 55,51.5 77,45" fill="#ff2626"/></g></svg><!--/LOGO-->
+  <div class="field"><div id="ghost" aria-hidden="true"></div>
+    <input id="in" placeholder="Ask Ultron…" aria-label="Ask Ultron" autocomplete="off" spellcheck="false">
+  </div>
+  <span id="status" role="status"></span>
+  <button id="review" hidden>Review</button>
+  <button class="ib" id="mic" title="Cloud mic (Ctrl+Alt+M)">
+    <svg viewBox="0 0 24 24"><path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11z"/></svg>
+  </button>
+  <button class="ib" id="hist" title="Conversation (Ctrl+Up)">
+    <svg viewBox="0 0 24 24"><path d="M7.4 15.4 12 10.8l4.6 4.6L18 14l-6-6-6 6z"/></svg>
+  </button>
+</div>
+<script>
+  const $ = (id) => document.getElementById(id);
+  const input = $("in");
+  let suggestions = [], completion = "", last = "";
+  function preview(t) {
+    input.placeholder = t || "Ask Ultron…";
+    input.title = t;
+  }
+  function focusInput(height) {
+    document.documentElement.style.setProperty("--bar-height", height + "px");
+    input.focus({preventScroll: true});
+  }
+  function micLevel(v) { document.body.style.setProperty("--lvl", Math.round(v*5) + "px"); }
+  function setSuggestions(names) { suggestions = names; suggest(); }
+  function suggest() {
+    const prefix = input.value.toLowerCase();
+    completion = prefix && suggestions.find(t => t.startsWith(prefix) && t !== prefix) || "";
+    const spacer = document.createElement("span");
+    spacer.textContent = input.value;
+    $("ghost").replaceChildren(spacer, completion.slice(prefix.length));
+  }
+  input.addEventListener("input", suggest);
+  input.addEventListener("keydown", e => {
+    if (e.isComposing) return;
+    if (e.key === "Enter") {
+      e.preventDefault();
+      const t = input.value.trim();
+      if (t) {
+        last = /password|secret|api.key|token|passcode|otp/i.test(t) ? "" : t; input.value = ""; suggest(); preview("");
+        pywebview.api.send(t);
+      }
+    } else if (e.key === "Tab" && completion && !e.shiftKey) {
+      e.preventDefault(); input.value = completion; suggest();
+    } else if (e.key === "ArrowUp" && e.ctrlKey) {
+      e.preventDefault(); pywebview.api.toggle_history();
+    } else if (e.key === "ArrowUp" && !input.value && last) {
+      e.preventDefault(); input.value = last; suggest();
+    }
+  });
+  $("mic").onclick = () => { input.focus(); pywebview.api.listen(); };
+  $("review").onclick = () => {
+    if (!document.body.classList.contains("view-history")) pywebview.api.toggle_history();
+    log.querySelector(".approve")?.scrollIntoView();
+  };
+  const log = $("log"), wrap = $("wrap");
+  const LABEL = { idle: "Ready", listening: "Listening", thinking: "Thinking", working: "Working",
+                  speaking: "Speaking", paused: "Paused", off: "Off", starting: "Starting" };
+  let turn = null, current = null, audio = null, ctx = null;
+
+  const esc = (s) => String(s).replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
+  const fmt = (s) => esc(s).replace(/`([^`]+)`/g, "<code>$1</code>").replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>");
+  const scroll = () => { log.scrollTop = log.scrollHeight; };
+
+  // the native window is sized to exactly what is drawn, just above the taskbar
+  const fit = () => { if (window.pywebview && pywebview.api) pywebview.api.fit(Math.ceil(wrap.getBoundingClientRect().height), window.devicePixelRatio || 1); };
+  new ResizeObserver(fit).observe(wrap);
+
+  function newTurn(cls) {
+    turn = document.createElement("div"); turn.className = "turn" + (cls ? " " + cls : "");
+    log.appendChild(turn); current = null;
+    while (log.children.length > 80) log.firstElementChild.remove();
+    return turn;
+  }
+  function add(cls, html) {
+    if (!turn) newTurn();
+    const d = document.createElement("div"); d.className = cls; d.innerHTML = html;
+    turn.appendChild(d); scroll(); return d;
+  }
+  const settle = () => { if (turn) turn.querySelectorAll(".tool").forEach((t) => t.classList.add("old")); };
+
+  function setState(s) {
+    const keep = [...document.body.classList].filter((c) => c.startsWith("view-") || c === "powered-down");
+    document.body.className = [s, ...keep].join(" ");
+    $("state").textContent = LABEL[s] || s;
+    $("status").textContent = s === "idle" ? "" : LABEL[s] || s;
+  }
+  function setView(v) {
+    document.body.classList.remove("view-compact", "view-history"); document.body.classList.add("view-" + v);
+    scroll(); fit();
+  }
+  function setPower(mode, text) {
+    $("powertext").textContent = text;
+    $("poweron").textContent = mode === "paused" ? "Resume now" : "Turn on";
+    document.body.classList.toggle("powered-down", mode !== "on");
+    fit();
+  }
+  function task(t) { add("note", esc(t)); }
+  function onHeard(t) { newTurn(); add("msg me", fmt(t)); }
+  function onDelta(d) {
+    if (!current) { current = add("msg ai", ""); current.dataset.raw = ""; }
+    current.dataset.raw += d; current.innerHTML = fmt(current.dataset.raw.trimStart()); scroll();
+  }
+  function onTool(name, preview) {
+    settle(); current = null;
+    add("tool", "&#9656; " + esc(name) + (preview ? " &mdash; " + esc(preview) : ""));
+  }
+  function clearApproval() {
+    $("review").hidden = true;
+    log.querySelectorAll(".approve").forEach(d => d.remove());
+  }
+  function onApproval(desc, cmd, token) {
+    clearApproval();
+    $("review").hidden = false;
+    const d = add("approve", "<b>Ultron wants permission:</b> " + esc(desc) + (cmd ? "<pre>" + esc(cmd) + "</pre>" : "<br>"));
+    [["once", "Allow once", 1], ["session", "Allow for this chat", 1], ["deny", "Deny", 0]].forEach(([c, l, go]) => {
+      const b = document.createElement("button"); b.className = "pill" + (go ? " go" : ""); b.textContent = l;
+      b.onclick = async () => {
+        for (const btn of d.querySelectorAll("button")) btn.disabled = true;
+        if (await pywebview.api.approve(c, token)) {
+          d.className = "note"; d.textContent = l;
+          if (!log.querySelector(".approve")) $("review").hidden = true;
+        } else {
+          for (const btn of d.querySelectorAll("button")) btn.disabled = false;
+        }
+      };
+      d.appendChild(b);
+    });
+    current = null;
+  }
+  function onDone(reply, failed) {
+    clearApproval();
+    if (failed) onError(reply);
+    else if (!current && reply) add("msg ai", fmt(reply.trim()));
+    current = null; settle();
+  }
+  function onError(e) { add("err", esc(e)); preview(String(e)); current = null; }
+  function note(t) {
+    const d = document.createElement("div");
+    d.className = "turn note msg"; d.textContent = t;
+    log.appendChild(d); scroll();
+    while (log.children.length > 80) log.firstElementChild.remove();
+  }
+  function say(t) { newTurn(); add("msg ai", fmt(t)); turn = null; }
+  function clearLog() { log.innerHTML = ""; turn = current = null; fit(); }
+  function setVoice(on) { $("voice").classList.toggle("on", on); $("voice").title = "Spoken replies: " + (on ? "on" : "off"); }
+  function done() { pywebview.api.audio_done(); }
+  function playAudio(src) {
+    if (audio) { audio.onended = audio.onpause = null; audio.pause(); }
+    audio = new Audio(src);
+    audio.onended = done; audio.onpause = done;
+    audio.play().catch(done);
+  }
+  function stopAudio() { if (audio) audio.pause(); }
+  function chime(kind) {  // rising = listening, falling = stopped / paused
+    try {
+      ctx = ctx || new AudioContext();
+      const o = ctx.createOscillator(), g = ctx.createGain(), t = ctx.currentTime;
+      const [a, b] = kind === "off" ? [760, 380] : [520, 880];
+      o.type = "sine"; o.frequency.setValueAtTime(a, t); o.frequency.exponentialRampToValueAtTime(b, t + 0.14);
+      g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.18, t + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.24);
+      o.connect(g).connect(ctx.destination); o.start(t); o.stop(t + 0.26);
+    } catch (e) {}
+  }
+
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") pywebview.api.hide(); });
+  $("close").onclick = () => pywebview.api.hide();
+  $("hist").onclick = () => pywebview.api.toggle_history();
+  $("new").onclick = () => pywebview.api.command("new_chat");
+  $("poweron").onclick = () => pywebview.api.command("resume");
+  $("voice").onclick = () => pywebview.api.command($("voice").classList.contains("on") ? "mute" : "unmute");
+  window.addEventListener("blur", () => pywebview.api.blurred());
+  window.addEventListener("pywebviewready", () => { fit(); pywebview.api.ready_bar(); });
+</script>
+</body>
+</html>

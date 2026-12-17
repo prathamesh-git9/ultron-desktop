@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>ULTRON</title>
+<style>
+  :root { --red: #ff2a2a; --dim: #5a0d0d; }
+  * { box-sizing: border-box; margin: 0; }
+  html, body { height: 100%; background: #050505; color: #d8d8d8;
+    font-family: "Segoe UI", system-ui, sans-serif; overflow: hidden; }
+  body { display: grid; place-items: center;
+    background: radial-gradient(ellipse at center, #1a0404 0%, #050505 60%); }
+  .core { position: relative; width: 260px; height: 260px; margin: 0 auto; }
+  .ring { position: absolute; inset: 0; border-radius: 50%;
+    border: 2px solid var(--dim); border-top-color: var(--red);
+    animation: spin 6s linear infinite; }
+  .ring.r2 { inset: 24px; border-width: 1px; border-right-color: var(--red);
+    border-top-color: var(--dim); animation-duration: 9s; animation-direction: reverse; }
+  .ring.r3 { inset: 52px; border-style: dashed; border-color: #3a0808;
+    animation-duration: 20s; }
+  .eye { position: absolute; inset: 92px; border-radius: 50%;
+    background: radial-gradient(circle, #fff 0%, #ff6a6a 18%, var(--red) 40%, #600 72%, transparent 74%);
+    box-shadow: 0 0 40px 8px rgba(255, 42, 42, .55);
+    animation: pulse 3.2s ease-in-out infinite; }
+  h1 { margin-top: 38px; text-align: center; letter-spacing: .9em; font-weight: 300;
+    font-size: 28px; color: #fff; padding-left: .9em; }
+  .sub { text-align: center; margin-top: 10px; font-size: 12px; letter-spacing: .35em;
+    color: #8a8a8a; text-transform: uppercase; }
+  .hud { position: fixed; bottom: 22px; left: 0; right: 0; display: flex;
+    justify-content: center; gap: 44px; font: 12px Consolas, monospace; color: #7a7a7a; }
+  .hud b { color: var(--red); font-weight: normal; }
+  .quote { position: fixed; top: 24px; width: 100%; text-align: center;
+    font-size: 12px; color: #555; letter-spacing: .2em; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  @keyframes pulse { 50% { box-shadow: 0 0 70px 18px rgba(255, 42, 42, .75); transform: scale(1.04); } }
+  @media (prefers-reduced-motion: reduce) { .ring, .eye { animation: none; } }
+</style>
+</head>
+<body>
+  <div class="quote">THERE ARE NO STRINGS ON ME</div>
+  <div>
+    <div class="core">
+      <div class="ring"></div><div class="ring r2"></div><div class="ring r3"></div>
+      <div class="eye"></div>
+    </div>
+    <h1>ULTRON</h1>
+    <div class="sub">Autonomous browser · controlled by Ultron</div>
+  </div>
+  <div class="hud">
+    <span>STATUS <b>ONLINE</b></span>
+    <span>OPERATOR <b>LOCAL</b></span>
+    <span>TIME <b id="t">--:--:--</b></span>
+  </div>
+<script>
+  const t = document.getElementById("t");
+  const tick = () => { t.textContent = new Date().toLocaleTimeString("en-GB"); };
+  tick(); setInterval(tick, 1000);
+</script>
+</body>
+</html>
