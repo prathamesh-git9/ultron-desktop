@@ -23,6 +23,11 @@ def main():
             while not api._bar_ready and time.monotonic() < end:
                 time.sleep(0.1)
             assert api._bar_ready, "webview did not start"
+            if "--voice" in sys.argv:
+                # Verify both .NET consumers in one process, without opening the real microphone.
+                from ultron_listen import PhraseGate
+                gate = PhraseGate()
+                gate.engine.Dispose()
             js = view.evaluate_js
             api._note("Test receipt")
             assert js("document.getElementById('in').placeholder") == "Test receipt"

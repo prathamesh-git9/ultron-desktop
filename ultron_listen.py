@@ -78,8 +78,15 @@ class VoiceLoop(threading.Thread):
         self.gate = None
         self.retry_after = 0.0
         self.changed = threading.Event()
+        self.closing = threading.Event()
         self.rearm = 0.0
         self.ready = False
+
+    def shutdown(self):
+        self.closing.set()
+        self.changed.set()
+        if self.is_alive():
+            self.join(timeout=.5)
 
     def _mode(self, mode, seconds=0):
         with self.lock:
@@ -126,7 +133,7 @@ class VoiceLoop(threading.Thread):
         api = self.api
         phrase = self._detect(samples)
         with self.lock:
-            if revision != self.revision or not ultron_enabled():
+            if self.closing.is_set() or revision != self.revision or not ultron_enabled():
                 return
             if phrase == "stop":
                 LOG.info("Stop phrase detected")
@@ -153,9 +160,11 @@ class VoiceLoop(threading.Thread):
         revision = -1
         self.ready = True
         LOG.info("Shared microphone ready")
-        while True:
+        while not self.closing.is_set():
             now = time.monotonic()
             if now > power_check:
+                if api._wake_on and self.gate is None:
+                    self._detect(None)
                 power_check = now + .4
                 if not ultron_enabled():
                     api._conversation = False
@@ -217,7 +226,7 @@ class VoiceLoop(threading.Thread):
 
     def run(self):
         import sounddevice as sd
-        while True:
+        while not self.closing.is_set():
             self.changed.clear()
             if not ultron_enabled() or (not self.api._wake_on and self.mode == "idle"):
                 if not self.api._wake_on and self.gate:
@@ -230,6 +239,8 @@ class VoiceLoop(threading.Thread):
                 with microphone(sd) as stream:
                     self._capture(stream)
             except Exception as exc:
+                if self.closing.is_set():
+                    return
                 LOG.exception("Capture failed")
                 self.cancel()
                 self.api._idle()

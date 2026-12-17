@@ -1186,11 +1186,12 @@ def main() -> None:
     threading.Thread(target=show_listener, args=(api, srv), daemon=True).start()
     threading.Thread(target=hotkey_loop, args=(api,), daemon=True).start()
     threading.Thread(target=api.status_loop, daemon=True).start()
-    api._ears.start()
+    api._bar.events.closing += api._ears.shutdown
     if os.environ.get("ULTRON_TEST_PORT") and os.environ.get("ULTRON_TEST_KEY"):
         threading.Thread(target=test_port, args=(api, int(os.environ["ULTRON_TEST_PORT"])),
                          daemon=True).start()
-    webview.start(private_mode=False, storage_path=str(STATE_DIR / "app"))
+    # The WebView backend initializes pythonnet. Start SAPI only after that import completes.
+    webview.start(api._ears.start, private_mode=False, storage_path=str(STATE_DIR / "app"))
 
 
 if __name__ == "__main__":
