@@ -53,6 +53,29 @@ def level_audio(samples):
     return samples
 
 
+def keyword(text, confidence, scores):
+    """Do not let a weak alternative or a wildcard cancel an entire team."""
+    words = text.lower().split()
+    if not scores or len(words) != len(scores):
+        return None
+    if words[-1] == "stop":
+        # A plain wake or a negative sample can include stop in its alternatives.
+        if confidence >= .70 and min(scores[-2:]) >= .52:
+            return "stop"
+        return None
+    if words[0] != "hey" or confidence < .56 or scores[0] < .60:
+        return None
+    command = words[-1] == "..."
+    name = scores[1:-1] if command else scores[1:]
+    if not name or name[-1] < .42:
+        return None
+    # In a free-form command the cloud also checks the wake prefix. A bare
+    # wake immediately opens the mic, so require a clearer match on both parts.
+    if not command and len(name) > 1 and min(name) < .40:
+        return None
+    return "command" if command else "wake"
+
+
 class PhraseGate:
     """Constrained SAPI grammar. Wildcard audio is never decoded into text here."""
     def __init__(self):
@@ -88,15 +111,10 @@ class PhraseGate:
         try:
             self.engine.SetInputToWaveStream(stream)
             result = self.engine.Recognize()
-            if not result or result.Confidence < 0.26:
-                return None
-            if result.Grammar.Name == "stop" or any(
-                    str(alt.Text).lower().endswith(" stop") and alt.Confidence >= .50
-                    for alt in result.Alternates):
-                return "stop"
-            if not str(result.Text).lower().startswith("hey "):
-                return None
-            return "command" if "..." in str(result.Text) else "wake"
+            if result:
+                return keyword(str(result.Text), result.Confidence,
+                               [word.Confidence for word in result.Words])
+            return None
         finally:
             self.engine.SetInputToNull()
             stream.Dispose()

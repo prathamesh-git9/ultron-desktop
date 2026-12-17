@@ -249,6 +249,7 @@ class Api:
         self._view = "compact"
         self._approval_open = False
         self._open_on_ready = False
+        self._tasks_on_ready = False
         self._closed_at = 0.0
         self._prev_fg = None        # where the keyboard was before the bar took it
         self._wlock = threading.RLock()
@@ -273,7 +274,11 @@ class Api:
         self._idle()
         if self._open_on_ready:
             self._open_on_ready = False
-            self.open()
+            if self._tasks_on_ready:
+                self._tasks_on_ready = False
+                self.show_tasks()
+            else:
+                self.open()
 
     def _push_power(self) -> None:
         mode, text = power_status()
@@ -1482,6 +1487,7 @@ def main() -> None:
     LOG.addHandler(handler)
     api = Api()
     api._open_on_ready = not hidden
+    api._tasks_on_ready = '--tasks' in sys.argv
     common = dict(js_api=api, frameless=True, easy_drag=False, on_top=True, shadow=False,
                   resizable=False, hidden=True, x=0, y=0)
     api._bar = webview.create_window(BAR, str(HERE / "ultron_app.html"), width=BAR_W, height=40,

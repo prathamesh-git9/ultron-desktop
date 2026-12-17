@@ -480,3 +480,14 @@ def test_old_desktop_context_is_not_replayed_when_a_new_job_is_pending(api):
     finally:
         block.set()
     eventually(lambda: not api._team.busy)
+
+
+def test_weak_stop_and_lookalikes_cannot_cancel_or_wake_agents():
+    from ultron_listen import keyword
+    assert keyword("hey ol tron stop", .46, [.46, .90, .0, .42]) is None
+    assert keyword("ol tron stop", .87, [.99, .98, .23]) is None
+    assert keyword("hey ol tron", .77, [.87, .34, .93]) is None
+    assert keyword("hey ol tron ...", .85, [.55, .92, .98, 1]) is None
+    assert keyword("hey Ultron", .93, [.91, .94]) == "wake"
+    assert keyword("hey ol tron ...", .83, [1, .01, .98, 1]) == "command"
+    assert keyword("Ultron stop", .92, [.98, .87]) == "stop"
