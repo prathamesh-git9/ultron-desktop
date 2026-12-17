@@ -87,12 +87,16 @@
   #jobs { position:relative; }
   #jobCount:not(:empty) { position:absolute; top:-2px; right:-3px; border-radius:9px;
     background:#70f1db; color:#0a1a28; min-width:15px; padding:0 3px; font: bold 10px/15px 'Segoe UI'; }
-  #metrics { display:grid; grid-template-columns: repeat(4,1fr); gap:6px; margin:4px 0 11px; }
-  #metrics div { padding:7px 10px; background:#121f35; border:1px solid #253754; border-radius:10px;
-    color:#aabed8; font-size:11px; }
-  #metrics strong { display:block; font-size:19px; line-height:1.15; color:#f1f6ff; font-weight:600; }
-  #metrics div:nth-child(2) strong { color:#67e7d8; }
-  #metrics div:nth-child(3) strong { color:#f2c786; }
+  #metrics { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:5px; margin:4px 0 11px; }
+  #metrics button { display:flex; align-items:center; justify-content:space-between; gap:4px;
+    padding:7px 9px; background:#121f35; border:1px solid #253754; border-radius:9px;
+    color:#b5c8e0; font:inherit; font-size:12px; cursor:pointer; }
+  #metrics button:hover { background:#1b3050; }
+  #metrics button[aria-pressed=true] { border-color:#5488b3; color:#f1f6ff; background:#1a3450; }
+  #metrics strong { font-size:16px; line-height:1.15; color:#f1f6ff; font-weight:600; }
+  #metrics button:nth-child(2) strong { color:#67e7d8; }
+  #metrics button:nth-child(3) strong { color:#f2c786; }
+  #metrics button:nth-child(5) strong { color:#ffada2; }
   #jobsList { max-height:321px; overflow:auto; scrollbar-width:thin; scrollbar-color:#324766 transparent; }
   .job { display:flex; gap:9px; align-items:center; padding:9px 2px; border-top:1px solid #1e304a; }
   .job .dot { width:7px; height:7px; border-radius:50%; background:#7892bc; flex-shrink:0; }
@@ -202,17 +206,36 @@
     if (text !== undefined) el.textContent = text;
     return el;
   }
+  let jobFilter="Total", lastBoard;
   function renderTasks(data) {
     const metrics=$("metrics"), list=$("jobsList");
     const opened=new Set([...list.querySelectorAll("details[open]")].map(d=>d.dataset.id));
     const pos=list.scrollTop;
-    metrics.replaceChildren(); list.replaceChildren();
-    for (const [label, value] of [["Total",data.total],["Running",data.counts.Running],
-      ["Pending",data.counts.Pending],["Completed",data.counts.Completed]]) {
-      const d=node("div",""); d.append(node("strong","",value),document.createTextNode(label)); metrics.append(d);
+    list.replaceChildren();
+    if (!metrics.children.length) {
+      for (const label of ["Total","Running","Pending","Completed","Failed","Cancelled"]) {
+        const d=node("button","",label);
+        d.dataset.filter=label;
+        d.append(node("strong","",0));
+        d.onclick=()=>{
+          jobFilter=jobFilter===label ? "Total" : label;
+          list.scrollTop=0;
+          renderTasks(lastBoard);
+        };
+        metrics.append(d);
+      }
     }
-    if (!data.total) list.append(node("div","noJobs","No tasks yet. Ask Ultron to research a topic or draft a note."));
-    for (const task of data.rows) {
+    lastBoard=data;
+    for (const d of metrics.children) {
+      const label=d.dataset.filter;
+      d.setAttribute("aria-pressed",String(jobFilter===label));
+      d.lastChild.textContent=label==="Total" ? data.total : data.counts[label] || 0;
+    }
+    const rows=data.rows.filter(t=>jobFilter==="Total" || t.state===jobFilter);
+    if (!rows.length) list.append(node("div","noJobs",data.total
+      ? "No "+jobFilter.toLowerCase()+" tasks in recent activity."
+      : "No tasks yet. Ask Ultron to research a topic or draft a note."));
+    for (const task of rows) {
       const row=node("div","job "+task.state), info=node("div","jobInfo");
       row.append(node("span","dot"),info);
       const seconds=task.state==="Pending" ? "" : "  /  "+task.seconds+"s";
@@ -269,6 +292,7 @@
     else if ($("in").placeholder.startsWith("I\u2019m listening")) preview("");
   }
   function setView(v) {
+    if (v==="tasks") jobFilter="Total";
     $("heading").textContent = v === "tasks" ? "Tasks and agents" : "Ultron";
     document.body.classList.remove("view-compact", "view-history", "view-tasks"); document.body.classList.add("view-" + v);
     scroll(); fit();

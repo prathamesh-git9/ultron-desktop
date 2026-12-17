@@ -49,6 +49,15 @@ def main():
                          for i, state in enumerate(["Running", "Pending", "Completed"])]})
             assert js("document.querySelectorAll('.job').length") == 3
             assert js("document.querySelectorAll('.job button').length") == 2
+            assert js("document.querySelectorAll('#metrics button').length") == 6
+            js("document.querySelector('[data-filter=Pending]').click()")
+            assert js("document.querySelectorAll('.job').length") == 1
+            assert js("document.querySelector('.job button').textContent") == "Remove"
+            js("document.querySelector('[data-filter=Failed]').click()")
+            assert js("document.querySelector('.noJobs').textContent").startswith("No failed")
+            js("document.querySelector('[data-filter=Total]').click()")
+            assert js("document.querySelectorAll('.job').length") == 3
+            assert js("Array.from(document.querySelectorAll('#metrics button')).every(b=>b.scrollWidth<=b.clientWidth)")
             assert not js("document.querySelector('.jobTitle b') !== null")
             assert js("document.getElementById('tasksPanel').offsetHeight") > 0
             assert js("document.getElementById('bar').scrollWidth <= window.innerWidth")
