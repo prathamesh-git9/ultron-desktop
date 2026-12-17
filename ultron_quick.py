@@ -87,6 +87,8 @@ def instant_answer(text):
         return None
     s = clean(text).lower().rstrip("?!. ")
     s = re.sub(r"^(?:what(?:'s| is)|tell me|calculate|work out|how much is) ", "", s)
+    if s in ("are you there", "are you listening", "can you hear me", "hello", "hey", "hi"):
+        return "I'm here. What can I do for you?"
     if s in ("time", "the time", "time now", "the time now", "time is it", "current time"):
         return datetime.now().strftime("%H:%M")
     if s in ("date", "today's date", "the date", "the date today", "day is it", "day is it today"):

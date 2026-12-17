@@ -26,6 +26,7 @@ import ctypes
 import ctypes.wintypes as wt
 import json
 import os
+import secrets
 import subprocess
 import sys
 import time
@@ -192,6 +193,8 @@ MODS = {0x11, 0x10, 0x12, 0x5B}
 
 def _vk(name: str) -> int:
     n = name.strip().lower()
+    if n in ("arrowup", "arrowdown", "arrowright", "arrowleft"):
+        n = n[5:]
     if n in VK:
         return VK[n]
     if len(n) == 1 and (n.isalnum()):
@@ -262,6 +265,8 @@ def _read(w: dict, depth: int = 18, limit: int = 250) -> dict:
     items: dict[str, dict] = {}
     lines: list[str] = []
     seen_text: set[str] = set()
+    # A new read in any task must invalidate every previous element number.
+    base = (10000 + secrets.randbelow(90000)) * 10000
     t_end = time.time() + 12
 
     def visit(c, path: list[int], d: int) -> None:
@@ -300,7 +305,7 @@ def _read(w: dict, depth: int = 18, limit: int = 250) -> dict:
                 pass  # the same label repeated by nested containers
             else:
                 seen_text.add(key)
-                ref = str(len(items) + 1)
+                ref = str(base + len(items) + 1)
                 items[ref] = {"path": path, "name": name, "type": kind,
                               "rect": [r.left, r.top, r.right, r.bottom]}
                 pad = "  " * min(d, 8)
@@ -314,19 +319,25 @@ def _read(w: dict, depth: int = 18, limit: int = 250) -> dict:
                 visit(k, path + [i], d + 1)
 
     visit(root, [], 0)
-    REFS.write_text(json.dumps({"hwnd": w["hwnd"], "title": w["title"], "items": items}),
-                    encoding="utf-8")
+    temp = REFS.with_suffix(f".{os.getpid()}.tmp")
+    temp.write_text(json.dumps({"hwnd": w["hwnd"], "title": w["title"], "items": items,
+                                "at": time.time()}), encoding="utf-8")
+    temp.replace(REFS)
     more = " (list cut short: pass a bigger limit or read a part)" if len(items) >= limit else ""
     return {"window": w["title"], "process": w["process"], "count": len(items),
             "controls": "\n".join(lines) + more,
             "hint": "click or type with ref=<number>; refs are valid until the next read"}
 
 
-def _resolve(ref) -> tuple:
+def _resolve(ref, expected=None) -> tuple:
     try:
         data = json.loads(REFS.read_text(encoding="utf-8"))
     except Exception:  # noqa: BLE001
         raise Fail("no controls read yet: use action read first")
+    if time.time() - data.get("at", 0) > 180:
+        raise Fail("Expired control. Read this window again.")
+    if expected and _find(expected)["hwnd"] != data["hwnd"]:
+        raise Fail("Control belongs to another window. Read the intended window again.")
     it = data["items"].get(str(ref))
     if not it:
         raise Fail(f"ref {ref} is not in the last read of \"{data['title']}\"")
@@ -344,6 +355,8 @@ def _resolve(ref) -> tuple:
             c = None
     except Exception:  # noqa: BLE001
         c = None
+    if c is None or c.IsOffscreen or c.IsPassword:
+        raise Fail("Control changed or disappeared. Read again before clicking or typing.")
     return c, it, {"hwnd": hwnd, "title": data["title"]}
 
 
@@ -457,11 +470,12 @@ def _screenshot(window=None) -> dict:
     scale = min(1.0, 1600 / max(img.size))
     if scale < 1:
         img = img.resize((int(img.width * scale), int(img.height * scale)))
-    path = SHOTS / f"shot_{time.strftime('%Y%m%d_%H%M%S')}.png"
+    path = SHOTS / f"shot_{time.time_ns()}_{time.strftime('%Y%m%d_%H%M%S')}.png"
     img.save(path)
     for old in sorted(SHOTS.glob("shot_*.png"))[:-20]:
         old.unlink(missing_ok=True)
-    LAST_SHOT.write_text(json.dumps({"origin": origin, "scale": scale}), encoding="utf-8")
+    LAST_SHOT.write_text(json.dumps({"origin": origin, "scale": scale, "at": time.time(),
+                                     "hwnd": w["hwnd"] if window else None}), encoding="utf-8")
     return {"path": str(path), "of": label, "size": list(img.size),
             "hint": "look at it with vision_analyze(image_url=path); to click a point you see "
                     "in it, use click with x, y in image pixels and from_screenshot=true"}
@@ -573,6 +587,15 @@ def _launch(app: str, args: str = "") -> dict:
 # ---------------------------------------------------------------- dispatch
 def run(req: dict) -> dict:
     a = (req.get("action") or "").strip().lower()
+    if a in ("keys", "type", "read", "focus") and not req.get("window") and req.get("app"):
+        req = dict(req, window=req["app"])
+    if a == "keys":
+        keys = req.get("keys") or req.get("key")
+        if isinstance(keys, list):
+            keys = " ".join(keys)
+        if not isinstance(keys, str) or not keys.strip():
+            raise Fail("Use window and keys, for example window=WhatsApp, keys=ctrl+f")
+        req = dict(req, keys=keys)
     if a == "windows":
         return {"windows": [{k: w[k] for k in ("title", "process", "hwnd", "minimized", "foreground")}
                             for w in _windows()]}
@@ -584,11 +607,13 @@ def run(req: dict) -> dict:
             raise Fail(f'could not bring "{w["title"]}" to the front')
         return {"focused": w["title"]}
     if a == "read":
-        return _read(_find(req.get("window")), int(req.get("depth", 18)), int(req.get("limit", 250)))
+        w = _find(req.get("window"))
+        depth = 36 if w["process"].lower().startswith("whatsapp") else 18
+        return _read(w, int(req.get("depth", depth)), int(req.get("limit", 250)))
     if a == "click":
         button, double = req.get("button", "left"), bool(req.get("double", False))
         if req.get("ref") is not None:
-            c, it, win = _resolve(req["ref"])
+            c, it, win = _resolve(req["ref"], req.get("window"))
             how = _click_control(c, it["rect"], win, button, double)
             return {"clicked": f'{it["type"]} "{it["name"]}"', "how": how, "in": win["title"]}
         if req.get("name"):
@@ -600,6 +625,17 @@ def run(req: dict) -> dict:
             x, y = float(req["x"]), float(req["y"])
             if req.get("from_screenshot"):
                 meta = json.loads(LAST_SHOT.read_text(encoding="utf-8"))
+                if time.time() - meta.get("at", 0) > 90:
+                    raise Fail("Screenshot expired. Take a new screenshot before clicking.")
+                if meta.get("hwnd"):
+                    target = _find(req.get("window") or str(meta["hwnd"]))
+                    if target["hwnd"] != meta["hwnd"]:
+                        raise Fail("Screenshot belongs to a different window.")
+                    _front_must_be(target)
+                    rect = wt.RECT()
+                    user32.GetWindowRect(target["hwnd"], ctypes.byref(rect))
+                    if list(meta["origin"]) != [rect.left, rect.top]:
+                        raise Fail("Window moved. Take a new screenshot.")
                 x = meta["origin"][0] + x / meta["scale"]
                 y = meta["origin"][1] + y / meta["scale"]
             if req.get("window"):
@@ -613,7 +649,7 @@ def run(req: dict) -> dict:
     if a == "type":
         text = req.get("text", "")
         if req.get("ref") is not None:
-            c, it, win = _resolve(req["ref"])
+            c, it, win = _resolve(req["ref"], req.get("window"))
             w = _find(str(win["hwnd"]))
             if c is not None and c.IsPassword:
                 raise Fail("Use vault autofill on the verified sign-in page.")

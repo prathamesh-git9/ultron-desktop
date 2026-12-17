@@ -52,13 +52,40 @@ PATTERNS = {
     "Sign-in": r"\b(?:log ?in|sign ?in|sign ?up|register|(?:create|make|open) (?:an? )?account|vault|autofill|password manager)\b",
     "Improve": r"^(?:please )?(?:improve|upgrade|modify|fix|update) (?:yourself|ultron)\b",
 }
-FOLLOWUP = re.compile(r"^(?:yes|no|ok(?:ay)?|continue|go ahead|do it|send|that|the (?:first|second)|use|now|actually|instead|also|change|try|same|apply|submit|approve|in it|there|on it)\b", re.I)
 SECRET = re.compile(r"(?i)(?:\b(?:password|passcode|otp|api[ _-]?key|secret|access token|recovery code|pin)\s*(?:is\b|=|:)\s*\S+|\b(?:sk-|ghp_|github_pat_)[a-zA-Z0-9_-]{12,})")
+
+
+def continues(text, previous=()):
+    """Carry a correction or a conversational reference, never an old task into a new one."""
+    s = text.lower().strip().rstrip(".!? ")
+    s = re.sub(r"^(?:(?:now|also|actually|please|okay|ok|instead|can you|could you)[, ]+)*", "", s)
+    if re.match(r"(?:new task|unrelated|new question|forget that|switch topics)\b", s):
+        return False
+    # An explicit new destination beats a pronoun later in the instruction.
+    if re.match(r"(?:find(?: me)?|search(?: for)?|open(?: up)?|play|launch|check|start|"
+                r"look for|go to|run|show me|use|make|create|write|tell me) "
+                r"(?!(?:that|it|this|those|these|his|her|their|him|them|there|more|"
+                r"the same|the first|the second|the third|the next|another one)\b)", s):
+        return False
+    if re.fullmatch(r"(?:yes|no|sure|ok|okay|proceed|send|submit|go ahead|why|how|more|again)", s):
+        return True
+    if re.match(r"(?:it['\u2019]?s|his name is|her name is|i meant|i mean|i said|correction|"
+                r"what about|how about|what if|which one|and (?:what|how|why)|how so|"
+                r"explain (?:more|that)|tell me more|go on|keep going|go ahead|continue|"
+                r"do it|the (?:first|second|third|next)|try again|say that again|another one|"
+                r"(?:yes|no)[, ]+(?:send|submit|apply|i meant|use|the))\b", s):
+        return True
+    if "WhatsApp" in previous and re.match(r"(?:send|message|text|say|search for)\b", s):
+        return not re.search(r"\b(?:email|gmail|mail|telegram|signal|instagram|slack|youtube)\b", s)
+    if re.match(r"(?:send|message|email|text)\b", s):
+        return bool(re.search(r"\b(?:him|her|them|it|the draft|that)\b", s))
+    return bool(re.search(r"\b(?:it|its|that|those|these|his|her|he|she|they|them|there|same|"
+                          r"previous|again|that one|above|earlier|last answer)\b", s))
 
 
 def select(text, previous=()):
     topics = [name for name, pat in PATTERNS.items() if re.search(pat, text, re.I)]
-    if previous and FOLLOWUP.match(text):
+    if previous and continues(text, previous):
         topics = list(dict.fromkeys([*previous, *topics]))
     if "Careers" in topics and re.search(r"\b(?:apply|submit|account|application)\b", text, re.I):
         if "Sign-in" not in topics:

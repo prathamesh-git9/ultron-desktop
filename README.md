@@ -1,6 +1,6 @@
 # Ultron
 
-Ultron is a Windows taskbar assistant. Everyday launches and searches run directly through Windows. Longer requests use a local Hermes gateway and its configured tools. Voice capture is on demand and transcription runs in the cloud.
+Ultron is a Windows taskbar assistant. Everyday launches and searches run directly through Windows. Longer requests use a local Hermes gateway and its configured tools. Wake phrases use a small Windows speech grammar. Dictation and spoken replies run in the cloud.
 
 ## Controls
 
@@ -15,13 +15,18 @@ Ultron is a Windows taskbar assistant. Everyday launches and searches run direct
 | Esc | Collapse the interface and stop spoken audio |
 | Right-click the capsule | Power, voice and optional hold-Space controls |
 
-The mic stays closed while idle. The app prefers a shared-mode laptop microphone array to avoid switching Bluetooth headphones into hands-free mode. Hold Space is off by default. There is no background wake-word recognizer.
+Say **Hey Ultron** or **Hey Ultron, what time is it?**. Say **Ultron stop** to interrupt a reply or task. After a spoken answer, the taskbar shows **your turn** for nine seconds. Speech during this interval can be sent for cloud transcription without repeating the wake phrase. Say **goodbye** to end the conversation. Background speech can also trigger a turn. Use **wake word off** or the capsule menu for push-to-talk only.
+
+With wake listening on, the microphone stays open while Ultron is on. Windows checks short audio segments for fixed phrases locally. Activated commands and follow-ups go to cloud speech services. The client keeps audio in memory. It prefers the laptop microphone array in shared mode to avoid Bluetooth headset switching. Hold Space is off by default. Try **use Indian voice**, **use British voice**, **use American voice** or **use female voice**.
+
+Every model request has a separate Hermes session and permission scope. Follow-ups within three minutes can include up to five recent exchanges. A new task, stop or failed run clears the active task context. Use **new chat** to clear the visible conversation too. A second desktop request is declined while the first is running. Stop requests are forwarded to Hermes. Work already performed by a tool cannot be undone by stopping.
 
 ## Try it
 
 - `17 times 23`, `12.5% of 240`, `what time is it?`
 - `open insta`, `open Chrome and search Instagram`, `open WhatsApp`
 - `open it in Edge instead`, `always open Instagram in Chrome`
+- `open a new Brave tab and play piano on YouTube` opens the first matching video or a search page if no video can be verified. Autoplay depends on the browser.
 - `open downloads`, `search my PC for invoice files`, `search YouTube for piano music`
 - `teach work mode = open VS Code and Gmail`, then `work mode`
 - `my shortcuts`, `forget shortcut work mode`, `stop learning shortcuts`, `clear launch history`
@@ -31,7 +36,7 @@ Ultron ranks launch suggestions by successful dispatch count. Dispatch means Win
 
 You can save a job profile with phrases like `remember my target role is backend engineer`, `remember my job location is Dublin`, `remember my work style is hybrid` and `my CV path is C:\Documents\CV.docx`. Check it with `my job profile` or clear it with `forget my job profile`. These defaults are stored locally and added to career requests. The CV is read only when a tool opens it.
 
-For more complex tasks, try asking Ultron to find a current role on an employer's site, tailor a copy of your CV from verified experience and draft a recruiter email. The task guide also covers WhatsApp contact search, account forms and code improvement proposals. These are instructions for Hermes. Results depend on the enabled tools, model, account access and the target site's UI. Check generated documents and review irreversible actions. Model instructions alone cannot enforce a security boundary.
+For more complex tasks, try asking Ultron to find a current role on an employer's site, tailor a copy of your CV from verified experience and draft a recruiter email. For direct contact requests, Ultron tries to fill a verified search box in WhatsApp Desktop. Hermes checks results and the chat header. Spoken requests ask for confirmation of the contact and message. The task guide also covers account forms and code improvement proposals. These are instructions for Hermes. Results depend on the enabled tools, model, account access and the target site's UI. Check generated documents and review irreversible actions. Model instructions alone cannot enforce a security boundary.
 
 ## Windows setup
 
@@ -45,12 +50,12 @@ py -3.11 -m venv .venv
 
 For a hidden launch run `Hermes_Control.vbs`. The tray starts and monitors Hermes. Exit shuts down the associated gateway. For desktop control expose `ultron_pc.py` through the Hermes pc tool and enable that toolset on the API server. The helper accepts JSON over standard input and returns JSON. The external Hermes configuration, plugin installation and personal profile are separate from this repo.
 
-Cloud speech uses `VENICE_API_KEY` from the private Hermes environment for [Scribe v2 and Whisper Large v3](https://docs.venice.ai/pricing). A configured Groq key enables a final cloud fallback. Spoken replies require edge-tts in the Hermes environment. FFmpeg is optional for the voice effect. Web search, email, browser control and messaging require the corresponding Hermes tools or existing signed-in apps.
+Cloud speech uses `VENICE_API_KEY` from the private Hermes environment for [Scribe v2 and Whisper Large v3](https://docs.venice.ai/pricing). A configured Groq key enables a final cloud fallback. Spoken replies use edge-tts from the client environment. Wake phrases require an installed English Windows speech recognizer. Ctrl+Alt+M works without one. Web search, email, browser control and messaging require the corresponding Hermes tools or existing signed-in apps.
 
 ## Privacy and sign-ins
 
 - Local state lives in `%LOCALAPPDATA%\hermes-control`. Launch memory contains counts, shortcuts and explicit browser preferences. Activity stores up to 32 categories and run events. It does not record vault access itself.
-- The taskbar sends complex requests and recent conversation context to Hermes. Cloud transcription sends recorded audio to a configured provider. Hermes and the providers have their own storage settings. Clearing task history only clears the local activity list.
+- The taskbar sends complex requests and selected follow-up context to Hermes. The local voice.log records task identifiers, tools, timings and diagnostics. Cloud transcription sends recorded audio to a configured provider. Hermes and the providers have their own storage settings. Clearing task history only clears the local activity list.
 - Never type credentials into chat. Ultron skips password-marked UI Automation fields and screens for common secret patterns. These checks cannot detect every sensitive item. Only allow trusted PC tools and review the gateway's actual permissions.
 - For site logins, use a signed-in session or a separately provisioned origin-bound agent vault. `open agent vault` opens [AgentBrowser](https://www.getagentbrowser.com/) for evaluation. This third-party option records sessions. Review its privacy and approval controls before connecting it. No third-party vault is installed by this repository. Leave password creation, passkeys, codes and CAPTCHA to the vault or account holder.
 - The optional legacy `Connect Gmail.cmd` helper is separate and uses the Windows keyring for Himalaya app passwords. Skip it if you prefer signed-in webmail. No keys, user sessions or vault records belong in Git.

@@ -1,4 +1,4 @@
-"""Global shortcuts and on-demand shared-mode recording. No idle mic or speech model."""
+"""Global shortcuts and shared-mode microphone selection."""
 from __future__ import annotations
 
 import ctypes

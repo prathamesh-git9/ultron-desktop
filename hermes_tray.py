@@ -68,18 +68,29 @@ def effective_mode() -> str:
 
 
 # ---------- gateway process control ----------
+def _gateway_command(args) -> bool:
+    """Match actual interpreter arguments, never incidental text in a shell command."""
+    if not args or Path(args[0]).name.lower() not in ("pythonw.exe", "python.exe"):
+        return False
+    if args[1:5] == ["-m", "hermes_cli.main", "gateway", "run"]:
+        return True
+    return (len(args) >= 4 and args[1].replace("/", "\\").lower().endswith("\\hermes_cli\\main.py")
+            and args[2:4] == ["gateway", "run"])
+
+
 def gateway_procs() -> list[psutil.Process]:
-    """Every process running `hermes_cli.main gateway run` from this install."""
+    """Only gateway processes from the installation managed by this tray."""
     found = []
     for p in psutil.process_iter(["cmdline"]):
         try:
-            cmd = " ".join(p.info["cmdline"] or [])
-        except (psutil.Error, TypeError):
+            args = p.info["cmdline"] or []
+            if _gateway_command(args) and (
+                Path(args[0]).parent.resolve() == PYTHONW.parent.resolve()
+                or Path(p.cwd()).resolve() == HERMES_HOME.resolve()
+            ):
+                found.append(p)
+        except (psutil.Error, OSError, TypeError):
             continue
-        if "gateway" in cmd and " run" in cmd and (
-            "hermes_cli.main" in cmd or "hermes_cli\\main.py" in cmd
-        ):
-            found.append(p)
     return found
 
 

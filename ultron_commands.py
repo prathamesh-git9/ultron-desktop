@@ -20,6 +20,7 @@ _NUM = r"(?P<n>\d+(?:\.\d+)?|" + "|".join(sorted(NUMBERS, key=len, reverse=True)
 _UNIT = r"(?P<u>minutes?|mins?|hours?|hrs?)"
 
 COMMANDS: list[tuple[str, str]] = [
+    ("end_conversation", r"end conversation|end (?:the )?call|that.s all|goodbye|bye ultron"),
     ("stop", r"stop|stop it|stop that|stop now|stop talking|stop everything|stop working|cancel|"
              r"cancel that|abort|halt|enough|shut up|be quiet|quiet|silence|never ?mind|forget it"),
     ("pause", rf"(?:pause|take a break|sleep|go to sleep|nap)(?: yourself)?"
@@ -51,6 +52,9 @@ _BUSY = re.compile(rf"\b{WAKE_WORD}\W+(stop|cancel|abort|halt|enough|shut up|be 
                    r"pause|turn off|exit|quit|shut down|mute|hide)\b")
 
 HELP_TEXT = (
+    "Say Hey Ultron to talk, Ultron stop to interrupt, goodbye to finish. "
+    "After a reply, ask another question within nine seconds. "
+    "Try use British voice, use Indian voice, use American voice or use female voice. "
     "Ctrl twice for text · Ctrl+Alt+M for the cloud mic · Esc to close. "
     "Press Tab to complete a frequent launch. Use the arrow for history and permissions.\n\n"
     "Try “open insta”, “open Chrome and search Instagram”, “open downloads”, "

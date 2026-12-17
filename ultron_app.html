@@ -217,7 +217,7 @@
     clearApproval();
     $("review").hidden = false;
     const d = add("approve", "<b>Ultron wants permission:</b> " + esc(desc) + (cmd ? "<pre>" + esc(cmd) + "</pre>" : "<br>"));
-    [["once", "Allow once", 1], ["session", "Allow for this chat", 1], ["deny", "Deny", 0]].forEach(([c, l, go]) => {
+    [["once", "Allow once", 1], ["session", "Allow for this task", 1], ["deny", "Deny", 0]].forEach(([c, l, go]) => {
       const b = document.createElement("button"); b.className = "pill" + (go ? " go" : ""); b.textContent = l;
       b.onclick = async () => {
         for (const btn of d.querySelectorAll("button")) btn.disabled = true;
@@ -248,14 +248,27 @@
   function say(t) { newTurn(); add("msg ai", fmt(t)); turn = null; }
   function clearLog() { log.innerHTML = ""; turn = current = null; fit(); }
   function setVoice(on) { $("voice").classList.toggle("on", on); $("voice").title = "Spoken replies: " + (on ? "on" : "off"); }
-  function done() { pywebview.api.audio_done(); }
-  function playAudio(src) {
-    if (audio) { audio.onended = audio.onpause = null; audio.pause(); }
-    audio = new Audio(src);
-    audio.onended = done; audio.onpause = done;
+  function setWake(on) {
+    $("mic").title = (on ? "Hey Ultron is on" : "Wake listening off") + " · Ctrl+Alt+M";
+  }
+  function playAudio(src, ticket) {
+    stopAudio();
+    const currentAudio = audio = new Audio(src);
+    const done = () => {
+      if (audio !== currentAudio) return;
+      audio = null;
+      pywebview.api.audio_done(ticket);
+    };
+    audio.onended = audio.onerror = done;
     audio.play().catch(done);
   }
-  function stopAudio() { if (audio) audio.pause(); }
+  function stopAudio() {
+    if (!audio) return;
+    const previous = audio;
+    audio = null;
+    previous.pause();
+    previous.removeAttribute("src");
+  }
   function chime(kind) {  // rising = listening, falling = stopped / paused
     try {
       ctx = ctx || new AudioContext();

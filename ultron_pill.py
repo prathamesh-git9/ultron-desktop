@@ -349,6 +349,7 @@ class TaskbarPill:
         user32.AppendMenuW(m, 0 if mode != "off" else GRAY, 6, "Turn off")
         user32.AppendMenuW(m, SEP, 0, None)
         user32.AppendMenuW(m, CHECK if st.get("voice") else 0, 7, "Spoken replies")
+        user32.AppendMenuW(m, CHECK if st.get("wake") else 0, 11, "Listen for Hey Ultron")
         user32.AppendMenuW(m, CHECK if st.get("space") else 0, 8, "Hold Space to talk")
         user32.AppendMenuW(m, SEP, 0, None)
         user32.AppendMenuW(m, 0, 9, "Exit Ultron (close everything)")

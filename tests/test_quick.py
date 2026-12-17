@@ -121,6 +121,7 @@ def test_shared_mic_avoids_bluetooth():
 def api(tmp_path, monkeypatch, quick):
     monkeypatch.setattr(app, "STATE_DIR", tmp_path)
     monkeypatch.setattr(app, "power_status", lambda: ("on", ""))
+    monkeypatch.setattr(app.ultron_whatsapp, "prepare", Mock(return_value=False))
     a = app.Api()
     a._quick = quick
     a._js = Mock()

@@ -1,0 +1,239 @@
+"""Small offline phrase gate. Only activated turns go to cloud transcription."""
+from __future__ import annotations
+
+import logging
+import os
+import threading
+import time
+from collections import deque
+from pathlib import Path
+
+import numpy as np
+
+from ultron_ears import microphone, ultron_enabled
+from ultron_stt import _wav
+
+LOG = logging.getLogger("ultron")
+FOLLOW = 9.0
+
+
+class PhraseGate:
+    """Constrained SAPI grammar. Wildcard audio is never decoded into text here."""
+    def __init__(self):
+        import clr
+        path = next(Path(os.environ["windir"]).glob(
+            "Microsoft.NET/assembly/GAC_MSIL/System.Speech/*/System.Speech.dll"))
+        clr.AddReference(str(path))
+        from System import Array, String, TimeSpan
+        from System.Speech.Recognition import Choices, GrammarBuilder, Grammar, SpeechRecognitionEngine
+        from System.Globalization import CultureInfo
+        cultures = [r.Culture.Name for r in SpeechRecognitionEngine.InstalledRecognizers()]
+        culture = CultureInfo("en-GB" if "en-GB" in cultures else "en-US")
+        self.engine = SpeechRecognitionEngine(culture)
+        names = ["Ultron", "ol tron"]
+        wake = ["hey " + n for n in names]
+        stop = [prefix + n + end for n in names for prefix in ("", "hey ")
+                for end in (" stop",)]
+        for label, phrases in (("stop", stop), ("wake", wake), ("start", wake + names)):
+            g = GrammarBuilder()
+            g.Culture = culture
+            g.Append(Choices(Array[String](phrases)))
+            if label == "start":
+                g.AppendWildcard()
+            grammar = Grammar(g)
+            grammar.Name = label
+            self.engine.LoadGrammar(grammar)
+        self.engine.EndSilenceTimeout = TimeSpan.FromMilliseconds(150)
+        self.engine.EndSilenceTimeoutAmbiguous = TimeSpan.FromMilliseconds(230)
+
+    def detect(self, audio):
+        from System.IO import MemoryStream
+        stream = MemoryStream(_wav(audio))
+        try:
+            self.engine.SetInputToWaveStream(stream)
+            result = self.engine.Recognize()
+            if not result or result.Confidence < 0.26:
+                return None
+            if result.Grammar.Name == "stop" or any(
+                    str(alt.Text).lower().endswith(" stop") and alt.Confidence >= .50
+                    for alt in result.Alternates):
+                return "stop"
+            if not str(result.Text).lower().startswith("hey "):
+                return None
+            return "command" if "..." in str(result.Text) else "wake"
+        finally:
+            self.engine.SetInputToNull()
+            stream.Dispose()
+
+
+class VoiceLoop(threading.Thread):
+    """Single mic owner. Never block capture on the network, speech playback or Hermes."""
+    def __init__(self, api):
+        super().__init__(daemon=True, name="ultron-voice")
+        self.api = api
+        self.mode = "idle"
+        self.deadline = 0.0
+        self.revision = 0
+        self.lock = threading.RLock()
+        self.gate = None
+        self.retry_after = 0.0
+        self.changed = threading.Event()
+        self.rearm = 0.0
+        self.ready = False
+
+    def _mode(self, mode, seconds=0):
+        with self.lock:
+            self.revision += 1
+            self.mode = mode
+            self.deadline = time.monotonic() + seconds
+            self.api._recording = mode in ("hold", "manual", "follow")
+            self.changed.set()
+
+    def cancel(self):
+        self._mode("idle")
+        self.rearm = time.monotonic() + .25
+
+    def begin(self, hold=False, follow=False):
+        if not ultron_enabled():
+            return
+        if follow and not (self.api._wake_on and self.api._conversation):
+            return
+        self._mode("hold" if hold else "follow" if follow else "manual",
+                   120 if hold else FOLLOW if follow else 12)
+        self.api._state("listening", "your turn" if follow else "listening")
+
+    def finish(self):
+        with self.lock:
+            if self.mode != "idle":
+                self.deadline = 0.0
+
+    def _detect(self, samples):
+        if not self.api._wake_on:
+            return None
+        if self.gate is None and time.monotonic() >= self.retry_after:
+            try:
+                self.gate = PhraseGate()
+                LOG.info("Keyword gate ready")
+            except Exception:
+                self.retry_after = time.monotonic() + 60
+                LOG.exception("Keyword gate unavailable")
+                self.api._note("Wake phrases unavailable. Ctrl+Alt+M still works.")
+        if self.gate is None or samples is None:
+            return None
+        return self.gate.detect(samples)
+
+    def _dispatch(self, samples, mode, revision):
+        api = self.api
+        phrase = self._detect(samples)
+        with self.lock:
+            if revision != self.revision or not ultron_enabled():
+                return
+            if phrase == "stop":
+                LOG.info("Stop phrase detected")
+                api._command("stop")
+                return
+            if mode == "idle":
+                if not phrase or api._running or api._speaking or api._transcribing:
+                    return
+                api._conversation = True
+                if phrase == "wake":
+                    LOG.info("Wake phrase detected")
+                    self.begin(follow=True)
+                    return
+            self._mode("idle")
+            api._transcribing = True
+            api._state("thinking", "transcribing")
+            threading.Thread(target=api._transcribe, args=(samples, api._capture_id, mode == "idle"),
+                             daemon=True).start()
+
+    def _capture(self, stream):
+        api = self.api
+        floor, power_check = 0.002, 0
+        pre = deque(maxlen=5)
+        revision = -1
+        self.ready = True
+        LOG.info("Shared microphone ready")
+        while True:
+            now = time.monotonic()
+            if now > power_check:
+                power_check = now + .4
+                if not ultron_enabled():
+                    api._conversation = False
+                    self.cancel()
+                    return
+            mode = self.mode
+            if mode == "idle" and not api._wake_on:
+                return
+            if self.revision != revision:
+                revision = self.revision
+                frames, quiet, voiced = [], 0, 0
+                pre.clear()
+            block, _ = stream.read(800)
+            block = block.reshape(-1)
+            if revision != self.revision or now < self.rearm:
+                continue
+            rms = float(np.sqrt(np.mean(block * block)))
+            loud = rms > max(.005, floor * 2.8)
+            if mode != "idle" and api._pill:
+                api._pill.set_level(min(1.0, rms * 22))
+            if loud or frames or mode == "hold":
+                if not frames:
+                    frames.extend(pre)
+                    pre.clear()
+                frames.append(block)
+                quiet = 0 if loud else quiet + 1
+                voiced += int(loud)
+            else:
+                floor = .96 * floor + .04 * min(.008, rms)
+                pre.append(block)
+            timed_out = mode != "idle" and now >= self.deadline
+            if mode == "follow" and voiced and self.deadline > 0:
+                timed_out = len(frames) >= 900
+            busy = api._running or api._speaking or api._transcribing
+            if mode == "idle" and not busy and len(frames) == 100:
+                # Bound recognition work when a fan or a video keeps the mic above threshold.
+                # A possible command must reach its natural endpoint before dispatch.
+                if not self._detect(np.concatenate(frames)):
+                    frames = frames[-30:]
+                    voiced = 0
+                    continue
+            if mode == "idle" and busy and len(frames) >= 32 and len(frames) % 10 == 0:
+                # A spoken interrupt can overlap a continuous reply from the speakers.
+                if self._detect(np.concatenate(frames[-32:])) == "stop" and revision == self.revision:
+                    api._command("stop")
+                    continue
+            cutoff = 5 if mode == "idle" and busy else 10 if mode == "idle" else 14
+            if not (timed_out or (mode != "hold" and frames and
+                                   (quiet >= cutoff or len(frames) >= 600))):
+                continue
+            if voiced >= 3:
+                samples = np.concatenate(frames)
+                self._dispatch(samples, mode, revision)
+            elif timed_out and revision == self.revision:
+                self.cancel()
+                api._conversation = False
+                api._idle()
+            frames, quiet, voiced = [], 0, 0
+
+    def run(self):
+        import sounddevice as sd
+        while True:
+            self.changed.clear()
+            if not ultron_enabled() or (not self.api._wake_on and self.mode == "idle"):
+                if not self.api._wake_on and self.gate:
+                    self.gate.engine.Dispose()
+                    self.gate = None
+                self.changed.wait(.6)
+                continue
+            try:
+                self._detect(None)
+                with microphone(sd) as stream:
+                    self._capture(stream)
+            except Exception as exc:
+                LOG.exception("Capture failed")
+                self.cancel()
+                self.api._idle()
+                self.api._note(f"Mic unavailable ({type(exc).__name__}). Retrying.")
+                time.sleep(4)
+            finally:
+                self.ready = False

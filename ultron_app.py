@@ -1,4 +1,4 @@
-"""Ultron: one taskbar WebView, on-demand cloud speech and local launch shortcuts."""
+"""Ultron: one taskbar WebView, wake phrases, cloud conversation and local shortcuts."""
 from __future__ import annotations
 
 import base64
@@ -10,28 +10,31 @@ import os
 import socket
 import subprocess
 import sys
-import tempfile
+import logging
+import logging.handlers
 import uuid
 import threading
 import time
 from datetime import datetime
 from pathlib import Path
 
-import numpy as np
 import psutil
 import webview
 
 from ultron_commands import HELP_TEXT, parse as parse_command
-from ultron_ears import Shortcuts, find_wake, microphone
-from ultron_quick import Quick, instant_answer
+from ultron_ears import Shortcuts, find_wake
+from ultron_listen import VoiceLoop
+import ultron_voice
+import ultron_youtube
+import ultron_whatsapp
+from ultron_quick import Action, Quick, instant_answer, launch
 import ultron_tasks as tasks
 from ultron_pill import TaskbarPill, taskbar
 from ultron_stt import STT
 
 HERE = Path(__file__).resolve().parent
 HERMES_HOME = Path(os.environ["LOCALAPPDATA"]) / "hermes"
-HERMES_PY = HERMES_HOME / "hermes-agent" / "venv" / "Scripts" / "python.exe"
-VOICE_SCRIPT = HERE / "ultron_voice.py"
+LOG = logging.getLogger("ultron")
 STATE_DIR = Path(os.environ["LOCALAPPDATA"]) / "hermes-control"
 STATE_FILE = STATE_DIR / "state.json"
 PREFS_FILE = STATE_DIR / "prefs.json"
@@ -200,8 +203,14 @@ class Api:
         self._career = tasks.CareerProfile(STATE_DIR / "job-profile.json")
         self._activity = tasks.TaskActivity(STATE_DIR / "activity.json")
         self._topics = ()
+        self._context = []
+        self._context_time = 0.0
+        self._remote_stopping = threading.Event()
         self._run_lock = threading.Lock()
-        self._capture_lock = threading.Lock()
+        self._turn_lock = threading.Lock()
+        self._audio_id = 0
+        self._conversation = self._transcribing = False
+        self._ears = VoiceLoop(self)
         self._generation = 0
         self._capture_id = 0
         self._last_action = ""
@@ -213,6 +222,8 @@ class Api:
         prefs = load_json(PREFS_FILE, {})
         self._voice_on = prefs.get("voice", True)
         self._space_on = prefs.get("space", False)
+        self._wake_on = prefs.get("wake", True)
+        self._voice = prefs.get("speaker", ultron_voice.VOICE)
         self._speaking = False
         self._speak_since = 0.0
         self._speaking_text = ""
@@ -239,6 +250,7 @@ class Api:
             _style(h)
         self._bar_ready = True
         self._js("setVoice", self._voice_on)
+        self._js("setWake", self._wake_on)
         self._js("setSuggestions", self._quick.suggestions())
         self._push_power()
         self._idle()
@@ -263,9 +275,9 @@ class Api:
             self._state(mode, text if mode == "paused" else "")
 
     def _busy_now(self) -> bool:
-        if self._speaking and time.time() - self._speak_since > 180:
+        if self._speaking and time.monotonic() - self._speak_since > 180:
             self._speaking = False
-        return self._running or self._speaking or self._recording
+        return self._running or self._speaking or self._recording or self._transcribing
 
     # ---------- where things go on screen (physical px) ----------
     def _scale(self) -> float:
@@ -350,7 +362,9 @@ class Api:
             self._expand(False)
 
     def hide(self) -> None:
-        self._js("stopAudio")
+        self._conversation = False
+        self._ears.cancel()
+        self._silence()
         self._close()
 
     def toggle(self) -> None:
@@ -386,7 +400,8 @@ class Api:
         return conn, conn.getresponse()
 
     def _save_prefs(self) -> None:
-        save_json(PREFS_FILE, {"voice": self._voice_on, "space": self._space_on})
+        save_json(PREFS_FILE, {"voice": self._voice_on, "space": self._space_on,
+                               "wake": self._wake_on, "speaker": self._voice})
 
     def send(self, text: str, speak: bool = False) -> None:
         """Typed in the bar. Typed questions get a written answer; spoken ones are also said."""
@@ -396,6 +411,12 @@ class Api:
         if tasks.SECRET.search(text):
             self._note("Use the vault on the sign-in page. Credential-like text was kept out of chat.")
             return
+        if not speak and (self._conversation or self._transcribing or self._recording or self._speaking):
+            self._capture_id += 1
+            self._transcribing = False
+            self._conversation = False
+            self._ears.cancel()
+            self._silence()
         cmd = parse_command(text)
         if cmd:
             threading.Thread(target=self._command, args=(cmd[0], cmd[1], speak), daemon=True).start()
@@ -403,15 +424,41 @@ class Api:
         threading.Thread(target=self._run, args=(text, speak), daemon=True).start()
 
     def _run(self, text: str, speak: bool) -> None:
+        # A second launch can change foreground focus under a pending PC action.
+        # Never queue a command to execute unexpectedly after an earlier task.
+        if self._remote_stopping.is_set() or not self._turn_lock.acquire(blocking=False):
+            self._note("Another task is active. Say Ultron stop to switch tasks.")
+            return
+        try:
+            self._turn(text, speak)
+        finally:
+            self._turn_lock.release()
+
+    def _turn(self, text: str, speak: bool) -> None:
         if power_status()[0] != "on":
             self._idle()
             self._note("Ultron is paused or off. Type resume to turn it on.")
             return
+        if time.monotonic() - self._context_time >= 180:
+            self._forget_context()
+        pick = text.lower().rstrip(".!").removeprefix("use ").removeprefix("the ")
+        if pick.endswith(" voice") and pick[:-6] in ultron_voice.VOICES:
+            self._voice = ultron_voice.VOICES[pick[:-6]]
+            self._voice_on = True
+            self._save_prefs()
+            self._js("setVoice", True)
+            self._note("Voice updated.")
+            self._speak("How does this sound? I can use this voice from now on.")
+            return
         answer = instant_answer(text)
         if answer is not None:
+            self._forget_context()
+            self._context = [{"role": "user", "content": text}, {"role": "assistant", "content": answer}]
+            self._context_time = time.monotonic()
             self._note(answer)
             if speak and not self._busy_now():
                 self._say(answer)
+                self._follow_up()
             return
         if text.lower() in ("task history", "vault activity", "clear task history"):
             if text.lower() == "clear task history":
@@ -423,15 +470,25 @@ class Api:
                 self.open()
                 self._expand(True)
             return
+        video = ultron_youtube.parse(text)
+        if video:
+            self._play_video(*video)
+            return
         try:
             note = self._career.manage(text) or self._quick.manage(text)
+            if note is not None:
+                self._forget_context()
             if note is None:
                 actions = self._quick.plan(text)
                 if actions:
                     if self._bar_open:
                         self._close()
+                    self._forget_context()
                     note = self._quick.execute(text, actions)
                     self._last_action = note[:160]
+                    self._context_time = time.monotonic()
+                    self._context = []
+                    self._topics = tasks.select(text)
             if note is not None:
                 if not self._busy_now():
                     self._idle()
@@ -441,6 +498,10 @@ class Api:
                     self.open()
                     self._expand(True)
                 self._js("setSuggestions", self._quick.suggestions())
+                if speak:
+                    if "dispatched in" not in note:
+                        self._say(note)
+                    self._follow_up()
                 return
         except (ValueError, OSError) as exc:
             self._idle()
@@ -448,11 +509,22 @@ class Api:
             return
 
         with self._run_lock:
-            if self._running:
-                self._note("Still working. Say stop to interrupt, or use a quick launch.")
+            if self._running or self._remote_stopping.is_set():
+                self._note("Still working. Say Ultron stop to interrupt.")
                 return
-            self._topics = tasks.select(text, self._topics)
-            topics = self._topics
+            follow = time.monotonic() - self._context_time < 180 and tasks.continues(text, self._topics)
+            if not follow:
+                self._forget_context()
+            topics = self._topics = tasks.select(text, self._topics)
+            # Even follow-ups have their own remote session and approval scope.
+            session = self._session = "ultron-" + uuid.uuid4().hex
+            history = self._career.context(topics) + self._context[-10:]
+            if follow and self._last_action:
+                history.append({"role": "assistant", "content": "Recent local dispatch: " + self._last_action})
+            self._last_action = ""
+            self._quick.last = ()
+            started = time.monotonic()
+            LOG.info("Run %s started follow=%s history=%s", session[-8:], follow, len(history))
             self._activity.add(topics, "Started")
             self._generation += 1
             generation = self._generation
@@ -470,37 +542,67 @@ class Api:
             "secrets and one-time details. Keep ordinary replies brief for a taskbar."
         )
         instructions += "\n" + tasks.instructions(topics, HERE)
+        if speak:
+            instructions += ("\nThis is a live voice conversation. Answer naturally, directly and briefly. "
+                             "Use the preceding turns to resolve follow-ups. For simple questions start with "
+                             "the answer. Keep details available when asked. Avoid reading lists or URLs aloud.")
         if topics:
             self._js("task", " · ".join(topics))
-        history = self._career.context(topics) + self._history[-30:]
-        if self._last_action and tasks.FOLLOWUP.match(text):
-            history = history + [{"role": "assistant", "content": "Recent local dispatch: " + self._last_action}]
-        self._last_action = ""
+        if topics == ("WhatsApp",):
+            name = ultron_whatsapp.contact(text, follow)
+            if name:
+                try:
+                    ready = ultron_whatsapp.prepare(name, lambda: generation != self._generation)
+                except Exception as exc:
+                    LOG.info("WhatsApp search unavailable: %s", type(exc).__name__)
+                    ready = False
+                if generation != self._generation:
+                    return
+                LOG.info("WhatsApp prefill=%s elapsed=%.2fs", ready, time.monotonic() - started)
+                if ready:
+                    instructions += ("\nThe requested name is already in WhatsApp desktop contact search. "
+                                     "Read WhatsApp controls now. Check the result and chat header. "
+                                     "No chat has been selected and nothing has been sent by this lookup.")
+            if speak:
+                instructions += ("\nSpoken names can be misheard. Read back the contact and message "
+                                 "for confirmation before sending a new voice request.")
+        instructions += ("\nWork only on the latest request. A prior answer is context, never a "
+                         "pending task. Never resume or retry an earlier action without being asked. "
+                         "For pc keys supply window and keys (plural), e.g. ctrl+f. For type supply "
+                         "window and text. If two attempts fail, stop repeating and explain the blocker.")
+        if generation != self._generation:
+            return
         try:
             conn, r = self._request("POST", "/v1/runs", {
                 "input": text, "conversation_history": history,
-                "instructions": instructions, "session_id": self._session})
+                "instructions": instructions, "session_id": session})
             data = json.loads(r.read() or b"{}")
             conn.close()
-            if generation != self._generation:
-                if data.get("run_id"):
-                    self._cancel_remote(data["run_id"])
+            run_id = data.get("run_id")
+            with self._run_lock:
+                cancelled = generation != self._generation
+                if not cancelled:
+                    self._run_id = run_id
+            if cancelled:
+                if run_id:
+                    self._cancel_remote(run_id)
                 return
-            self._run_id = data.get("run_id")
-            if not self._run_id:
+            if not run_id:
                 raise RuntimeError(data.get("error", {}).get("message", "no run id"))
         except Exception as e:  # noqa: BLE001
             if generation == self._generation:
                 self._running = False
                 self._idle()
+                self._forget_context()
                 self._activity.add(topics, "Gateway unavailable")
                 self._note(f"Can't reach Ultron's core ({e}). It may still be starting.")
             return
 
-        reply, failed = "", False
+        reply, failed, finished = "", False, False
+        tools_used = consecutive_errors = 0
         try:
-            conn = http.client.HTTPConnection(API_HOST, API_PORT, timeout=1800)
-            conn.request("GET", f"/v1/runs/{self._run_id}/events",
+            conn = http.client.HTTPConnection(API_HOST, API_PORT, timeout=50)
+            conn.request("GET", f"/v1/runs/{run_id}/events",
                          headers={"Authorization": f"Bearer {api_key()}"})
             resp = conn.getresponse()
             for raw in resp:
@@ -510,14 +612,27 @@ class Api:
                 if not line.startswith("data:"):
                     continue
                 ev = json.loads(line[5:])
+                if ev.get("run_id", run_id) != run_id:
+                    continue
                 kind = ev.get("event")
-                if kind == "message.delta":
+                if kind == "tool.completed":
+                    consecutive_errors = consecutive_errors + 1 if ev.get("error") else 0
+                    if consecutive_errors >= 3 and ev.get("tool") == "pc":
+                        reply, failed = "Three tools failed in a row. I stopped to avoid repeating actions.", True
+                        break
+                elif kind == "message.delta":
                     reply += ev.get("delta", "")
                     self._js("onDelta", ev.get("delta", ""))
                     if self._pill and self._pill.caption != "replying":
                         self._state("thinking", "replying")
                 elif kind == "tool.started":
                     tool = ev.get("tool", "")
+                    tools_used += 1
+                    LOG.info("Run %s step=%d tool=%.48s elapsed=%.1fs", session[-8:], tools_used,
+                             tool, time.monotonic() - started)
+                    if topics == ("WhatsApp",) and tools_used > 10:
+                        reply, failed = "I stopped after ten steps. Check WhatsApp before trying again.", True
+                        break
                     preview = (ev.get("preview") or "")[:140]
                     self._js("onTool", tool, "" if "Sign-in" in topics else preview)
                     self._state("working", tool[:50])
@@ -530,10 +645,11 @@ class Api:
                     if self._pill:
                         self._pill.set_state("working", "needs your permission")
                 elif kind == "run.completed":
+                    finished = True
                     reply = ev.get("output") or reply
                     break
                 elif kind in ("run.failed", "run.cancelled"):
-                    failed = True
+                    finished = failed = True
                     reply = str(ev.get("error") or "Stopped.")
                     break
             else:
@@ -544,25 +660,74 @@ class Api:
             conn.close()
         if generation != self._generation:
             return
-        self._run_id, self._approval_open, self._approval_token = None, False, None
-        if reply and not failed:
-            self._history += [{"role": "user", "content": text}, {"role": "assistant", "content": reply}]
-            self._history = self._history[-30:]
+        if not finished:
+            self._cancel_remote(run_id)
+        with self._run_lock:
+            if generation != self._generation:
+                return
+            self._run_id, self._approval_open, self._approval_token = None, False, None
+            if reply and not failed:
+                pair = [{"role": "user", "content": text}, {"role": "assistant", "content": reply}]
+                self._history = (self._history + pair)[-30:]
+                self._context = (self._context + pair)[-10:]
+                self._context_time = time.monotonic()
+            else:
+                self._forget_context()
+        LOG.info("Run %s ended steps=%d failed=%s elapsed=%.1fs", session[-8:], tools_used,
+                 failed, time.monotonic() - started)
         self._activity.add(topics, "Run failed" if failed else "Reply received")
         self._js("onDone", reply, failed)
+        if generation != self._generation:
+            return
         self._running = False
         if speak and self._voice_on and reply and not failed:
             self._speak(reply)
         else:
             self._idle()
+        if generation != self._generation:
+            return
         self._preview(reply or "Finished.")
+        if speak and generation == self._generation:
+            self._follow_up()
+
+    def _play_video(self, query, browser):
+        self._forget_context()
+        ticket = self._generation
+        self._running = True
+        self._state("working", "finding video")
+        start = time.monotonic()
+        try:
+            note, url = ultron_youtube.lookup(query, lambda: ticket != self._generation)
+            with self._run_lock:
+                if ticket != self._generation or power_status()[0] != "on":
+                    return
+                target = Action("youtube", url, browser, remember=False)
+                launch(target)
+                self._quick.last = (target,)
+                self._last_action = note + " Query: " + query
+                self._context_time = time.monotonic()
+                LOG.info("Video dispatch %.2fs", time.monotonic() - start)
+        except (ValueError, OSError):
+            note = "I couldn't open YouTube in that browser."
+        finally:
+            if ticket == self._generation:
+                self._running = False
+                self._idle()
+        if ticket == self._generation:
+            self._note(note)
+            # Do not transcribe the first seconds of media as a new request.
+            self._conversation = False
 
     def approve(self, choice: str, token: str) -> bool:
         if (not self._approval_open or not self._run_id or not token or token != self._approval_token
                 or choice not in ("once", "session", "deny")):
             return False
+        with self._run_lock:
+            if token != self._approval_token or not self._run_id:
+                return False
+            run_id = self._run_id
         try:
-            conn, r = self._request("POST", f"/v1/runs/{self._run_id}/approval", {"choice": choice})
+            conn, r = self._request("POST", f"/v1/runs/{run_id}/approval", {"choice": choice})
             r.read()
             conn.close()
             if r.status != 200:
@@ -574,13 +739,23 @@ class Api:
             self._note(f"Approval failed. {e}")
             return False
 
+    def _forget_context(self):
+        self._context, self._topics, self._last_action = [], (), ""
+        self._context_time = 0.0
+        self._quick.last = ()
+
     def _cancel_remote(self, run_id):
         try:
             conn, r = self._request("POST", f"/v1/runs/{run_id}/stop", {}, timeout=5)
             r.read()
             conn.close()
+            LOG.info("Stop acknowledged HTTP %d", r.status)
+            if r.status not in (200, 404):
+                self._note("The gateway did not confirm stop. Check the last action.")
         except Exception:
-            pass
+            self._note("Could not confirm remote cancellation. Check the last action.")
+        finally:
+            self._remote_stopping.clear()
 
     def _stop_run(self) -> None:
         with self._run_lock:
@@ -591,18 +766,19 @@ class Api:
             if self._running:
                 self._activity.add(self._topics, "Stopped")
             self._running = False
+            self._forget_context()
+            if run_id:
+                self._remote_stopping.set()
         self._js("clearApproval")
         if run_id:
             threading.Thread(target=self._cancel_remote, args=(run_id,), daemon=True).start()
 
     def _stop_all(self) -> None:
         self._capture_id += 1
-        self._recording = False
+        self._conversation = self._transcribing = False
+        self._ears.cancel()
+        self._silence()
         self._stop_run()
-        self._js("stopAudio")
-        self._speaking = False
-        self._running = False
-        self._approval_open = False
         self._idle()
 
     # ---------- Ultron's own commands ----------
@@ -653,7 +829,7 @@ class Api:
         elif name == "mute":
             self._voice_on = False
             self._save_prefs()
-            self._js("stopAudio")
+            self._silence()
             self._js("setVoice", False)
             self._note("Spoken replies off.")
         elif name == "unmute":
@@ -663,8 +839,7 @@ class Api:
             self._note("Spoken replies on.")
             self._say("Voice on.", spoken)
         elif name == "new_chat":
-            self._stop_run()
-            self._running = False
+            self._stop_all()
             self._session = "ultron-" + uuid.uuid4().hex
             self._topics = ()
             self._quick.last = ()
@@ -679,17 +854,29 @@ class Api:
         elif name == "show":
             self.open()
         elif name in ("wake_off", "wake_on"):
-            self._space_on = name == "wake_on"
+            self._wake_on = name == "wake_on"
+            self._conversation = False
+            self._capture_id += 1
+            self._transcribing = False
+            self._ears.cancel()
             self._save_prefs()
-            self._note("Hold Space to talk is " + ("on." if self._space_on else "off.") +
-                       " Ctrl+Alt+M toggles the cloud mic.")
+            self._js("setWake", self._wake_on)
+            self._idle()
+            self._note("Listening for Hey Ultron." if self._wake_on else "Wake listening off. Ctrl+Alt+M for voice.")
+        elif name == "toggle_space":
+            self._space_on = not self._space_on
+            self._save_prefs()
+            self._note("Hold Space to talk is " + ("on." if self._space_on else "off."))
+        elif name == "end_conversation":
+            self._stop_all()
+            self._note("Conversation ended. Say Hey Ultron to start again.")
         elif name == "help":
             self._note(HELP_TEXT)
             self.open()
             self._expand(True)
         elif name == "status":
             mode, text = power_status()
-            line = {"on": "Ready. Ctrl+Alt+M for cloud voice.",
+            line = {"on": ("Listening for Hey Ultron." if self._wake_on and self._ears.ready and self._ears.gate else "Ready. Ctrl+Alt+M for voice."),
                     "paused": f"Paused {text}.", "off": "Turned off."}[mode]
             self._note(line)
             self._say(line, spoken)
@@ -720,31 +907,44 @@ class Api:
         os._exit(0)
 
     # ---------- voice ----------
+    def _silence(self):
+        self._audio_id += 1
+        self._speaking = False
+        self._js("stopAudio")
+
     def _speak(self, text: str) -> None:
-        short = text if len(text) < 600 else text[:600].rsplit(".", 1)[0] + "."
-        for ch in "*#`_>|":
-            short = short.replace(ch, "")
-        self._speaking_text = short
-        with tempfile.TemporaryDirectory() as tmp:
-            src, out = Path(tmp) / "in.txt", Path(tmp) / "out.mp3"
-            src.write_text(short, encoding="utf-8")
-            try:
-                subprocess.run([str(HERMES_PY), str(VOICE_SCRIPT), str(src), str(out)],
-                               check=True, timeout=90, creationflags=NO_WINDOW)
-                if self._cancel and not text.startswith(("Pausing", "Going", "Shutting")):
-                    return
-                b64 = base64.b64encode(out.read_bytes()).decode()
-                self._speaking, self._speak_since = True, time.time()
-                self._state("speaking", "replying")
-                self._js("playAudio", "data:audio/mpeg;base64," + b64)
-            except Exception as e:  # noqa: BLE001
-                self._js("onError", f"Voice failed: {e}")
+        self._audio_id += 1
+        ticket = self._audio_id
+        self._speaking, self._speak_since = True, time.monotonic()
+        self._speaking_text = text
+        self._state("speaking", "replying")
+        try:
+            from ultron_voice import render
+            data = render(text, self._voice)
+            if ticket != self._audio_id or not self._voice_on:
+                return
+            LOG.info("Speech ready in %.2fs", time.monotonic() - self._speak_since)
+            self._js("playAudio", "data:audio/mpeg;base64," + base64.b64encode(data).decode(), ticket)
+        except Exception as exc:
+            if ticket == self._audio_id:
+                LOG.warning("Speech failed: %s", type(exc).__name__)
+                self._speaking = False
+                self._js("onError", "Voice unavailable. The answer is in the taskbar.")
                 self._idle()
 
-    def audio_done(self) -> None:
+    def audio_done(self, ticket: int) -> None:
+        if ticket != self._audio_id or not self._speaking:
+            return
         self._speaking = False
+        self._speaking_text = ""
         if not self._running and not self._recording:
             self._idle()
+            self._follow_up()
+
+    def _follow_up(self) -> None:
+        if self._conversation and self._wake_on and not self._busy_now() and not self._approval_open:
+            self._ears.rearm = time.monotonic() + .2
+            self._ears.begin(follow=True)
 
     def on_control(self, cmd: tuple) -> None:
         threading.Thread(target=self._command, args=(cmd[0], cmd[1], True), daemon=True).start()
@@ -753,73 +953,66 @@ class Api:
         self._listen(hold=True)
 
     def hold_end(self) -> None:
-        self._recording = False
+        if self._ears.mode == "hold":
+            self._ears.finish()
 
     def listen(self) -> None:
         if self._recording:
-            self._recording = False
-            return
-        threading.Thread(target=self._listen, daemon=True).start()
+            self._ears.finish()
+        else:
+            self._listen()
 
-    def _listen(self, hold: bool = False) -> None:
-        if power_status()[0] != "on" or not self._capture_lock.acquire(blocking=False):
+    def _listen(self, hold=False) -> None:
+        if power_status()[0] != "on":
+            self._note("Type resume to turn Ultron on.")
             return
-        capture = self._capture_id
+        self._capture_id += 1
+        self._transcribing = False
+        self._silence()
+        self._conversation = self._wake_on
+        self._ears.begin(hold=hold)
+
+    def _transcribe(self, audio, capture, woke):
+        started = time.monotonic()
         try:
-            self._recording = True
-            self._js("stopAudio")
-            self._speaking = False
-            self._state("listening")
-            import sounddevice as sd
-            chunks, quiet, heard = [], 0, False
-            with microphone(sd) as stream:
-                while self._recording and len(chunks) < (1200 if hold else 300):
-                    block, _ = stream.read(1600)
-                    chunks.append(block.copy())
-                    level = float(np.sqrt(np.mean(block ** 2)))
-                    if self._bar_open:
-                        self._js("micLevel", min(1.0, level * 20))
-                    if self._pill:
-                        self._pill.set_level(min(1.0, level * 20))
-                    if level > 0.009:
-                        heard, quiet = True, 0
-                    else:
-                        quiet += 1
-                    if not hold and quiet >= (8 if heard else 60):
-                        break
-            self._recording = False
-            if capture != self._capture_id or power_status()[0] != "on":
-                return
-            if not heard:
-                self._idle()
-                self._note("No speech detected.")
-                return
-            self._state("thinking", "transcribing")
-            audio = np.concatenate(chunks[:len(chunks) - max(0, quiet - 2)]).flatten()
             text = self._stt.transcribe(audio)
-            if capture != self._capture_id or power_status()[0] != "on":
+        except Exception:
+            text = ""
+        if capture != self._capture_id or power_status()[0] != "on":
+            return
+        self._transcribing = False
+        LOG.info("Transcription %.2fs, engine=%s, audio=%.1fs", time.monotonic() - started,
+                 self._stt.last_engine, len(audio) / 16000)
+        if not text:
+            self._conversation = False
+            self._idle()
+            self._note("No transcript. Check the mic or speech service.")
+            return
+        if woke:
+            command = find_wake(text)
+            if not command:
+                # A false detection must never turn unrelated speech into an action.
+                self._follow_up() if command == "" else self._idle()
+                if command is None:
+                    self._conversation = False
                 return
+            text = command
+        if capture != self._capture_id:
+            return
+        if not self._running:
             self._idle()
-            if text:
-                self.send(text, speak=True)
-            else:
-                self._note("Couldn’t transcribe that. " + self._stt.last_error[:120])
-        except Exception as exc:
-            self._idle()
-            self._note(f"Microphone error. {exc}")
-        finally:
-            self._recording = False
-            self._capture_lock.release()
+        self.send(text, speak=True)
 
     # ---------- taskbar capsule ----------
     def pill_menu_state(self) -> dict:
-        return {"mode": power_status()[0], "voice": self._voice_on, "space": self._space_on}
+        return {"mode": power_status()[0], "voice": self._voice_on, "space": self._space_on, "wake": self._wake_on}
 
     def pill_menu(self, item: int) -> None:
         actions = {1: ("show", {}), 2: ("pause", {"minutes": 15}), 3: ("pause", {"minutes": 30}),
                    4: ("pause", {"minutes": 60}), 5: ("resume", {}), 6: ("off", {}),
                    7: ("unmute" if not self._voice_on else "mute", {}),
-                   8: ("wake_on" if not self._space_on else "wake_off", {}), 9: ("exit", {})}
+                   8: ("toggle_space", {}), 9: ("exit", {}),
+                   11: ("wake_off" if self._wake_on else "wake_on", {})}
         if item == 10:
             self.listen()
         elif item in actions:
@@ -977,6 +1170,12 @@ def main() -> None:
     srv.listen(4)
     _ensure_tray()
 
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    LOG.setLevel(logging.INFO)
+    handler = logging.handlers.RotatingFileHandler(STATE_DIR / "voice.log", maxBytes=150000,
+                                                  backupCount=1, encoding="utf-8")
+    handler.setFormatter(logging.Formatter("%(asctime)s %(message)s"))
+    LOG.addHandler(handler)
     api = Api()
     api._open_on_ready = not hidden
     common = dict(js_api=api, frameless=True, easy_drag=False, on_top=True, shadow=False,
@@ -987,6 +1186,7 @@ def main() -> None:
     threading.Thread(target=show_listener, args=(api, srv), daemon=True).start()
     threading.Thread(target=hotkey_loop, args=(api,), daemon=True).start()
     threading.Thread(target=api.status_loop, daemon=True).start()
+    api._ears.start()
     if os.environ.get("ULTRON_TEST_PORT") and os.environ.get("ULTRON_TEST_KEY"):
         threading.Thread(target=test_port, args=(api, int(os.environ["ULTRON_TEST_PORT"])),
                          daemon=True).start()

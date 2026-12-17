@@ -1,57 +1,47 @@
-"""Ultron voice for Hermes: deep neural voice + metallic machine effect.
-
-Called by Hermes's command TTS provider:
-    python ultron_voice.py <input_text_file> <output_audio_file>
-An original synthetic voice (not a clone of any actor).
-"""
+"""Natural cloud voice, shared by the taskbar and Hermes command TTS."""
 from __future__ import annotations
 
 import asyncio
 import os
-import shutil
-import subprocess
+import re
 import sys
-import tempfile
 from pathlib import Path
 
-import edge_tts
-
-VOICE = os.environ.get("ULTRON_VOICE", "en-US-ChristopherNeural")
-PITCH = os.environ.get("ULTRON_PITCH", "-14Hz")
-RATE = os.environ.get("ULTRON_RATE", "-6%")
-
-# Low layer an octave-ish below for weight, a short comb echo for the metal ring,
-# a slow flanger for the "machine" shimmer, then loudness normalise.
-FILTER = (
-    "[0:a]asplit=2[a][b];"
-    "[b]asetrate=24000*0.82,aresample=24000,atempo=1.2195,volume=0.45[low];"
-    "[a][low]amix=inputs=2:normalize=0[m];"
-    "[m]aecho=0.8:0.6:9|17:0.35|0.22,flanger=delay=2:depth=2:speed=0.25,"
-    "equalizer=f=120:t=q:w=1:g=4,equalizer=f=3200:t=q:w=1.2:g=3,"
-    "loudnorm=I=-16:TP=-1.5[out]"
-)
+VOICES = {"british": "en-GB-RyanNeural", "american": "en-US-AndrewNeural",
+          "indian": "en-IN-PrabhatNeural", "female": "en-GB-SoniaNeural"}
+VOICE = os.environ.get("ULTRON_VOICE") or VOICES["british"]
 
 
-def main() -> None:
-    text = Path(sys.argv[1]).read_text(encoding="utf-8").strip() or "..."
-    out = Path(sys.argv[2])
-    ffmpeg = shutil.which("ffmpeg")
-    with tempfile.TemporaryDirectory() as tmp:
-        raw = Path(tmp) / "raw.mp3"
-        asyncio.run(
-            edge_tts.Communicate(text, VOICE, pitch=PITCH, rate=RATE).save(str(raw))
-        )
-        if not ffmpeg:
-            shutil.copyfile(raw, out)
-            return
-        codec = ["-c:a", "libmp3lame", "-b:a", "128k"] if out.suffix == ".mp3" else []
-        subprocess.run(
-            [ffmpeg, "-y", "-loglevel", "error", "-i", str(raw), "-filter_complex",
-             FILTER, "-map", "[out]", "-ar", "24000", *codec, str(out)],
-            check=True,
-            creationflags=0x08000000 if os.name == "nt" else 0,
-        )
+def spoken_text(text):
+    text = re.sub(r"\x60{3}.*?\x60{3}", "The code is in the conversation.", text, flags=re.S)
+    text = re.sub(r"\[([^\]]+)\]\(https?://[^)]+\)", r"\1", text)
+    text = re.sub(r"https?://\S+", "the link in chat", text)
+    text = re.sub(r"[*#\x60_>|]", "", text)
+    text = " ".join(text.split())
+    if len(text) > 720:
+        end = text.rfind(". ", 200, 680)
+        text = (text[:end+1] if end > 0 else text[:650].rsplit(" ", 1)[0] + ".") + " More in the conversation."
+    return text
+
+
+async def synthesize(text, voice=VOICE):
+    import edge_tts
+    speech = edge_tts.Communicate(spoken_text(text), voice, rate=os.getenv("ULTRON_RATE", "+3%"),
+                                  pitch=os.getenv("ULTRON_PITCH", "+0Hz"))
+    data = bytearray()
+    async for part in speech.stream():
+        if part["type"] == "audio":
+            data.extend(part["data"])
+    if not data:
+        raise RuntimeError("empty voice response")
+    return bytes(data)
+
+
+def render(text, voice=VOICE):
+    async def speak():
+        return await asyncio.wait_for(synthesize(text, voice), timeout=15)
+    return asyncio.run(speak())
 
 
 if __name__ == "__main__":
-    main()
+    Path(sys.argv[2]).write_bytes(render(Path(sys.argv[1]).read_text(encoding="utf-8").strip()))
