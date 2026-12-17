@@ -16,7 +16,7 @@ import time
 from typing import Callable
 
 import numpy as np
-from PIL import Image, ImageDraw, ImageFilter, ImageFont
+from PIL import Image, ImageDraw, ImageFont
 
 user32 = ctypes.windll.user32
 gdi32 = ctypes.windll.gdi32
@@ -53,7 +53,6 @@ WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_NOACTIVATE = 0x80000, 0x80, 0x08000000
 ANIM_TIMER, WATCH_TIMER = 1, 2
 
 FONT_DIR = r"C:\Windows\Fonts"
-RED = (255, 42, 42)
 
 LABELS = {"idle": "Ready", "listening": "Listening", "thinking": "Thinking", "working": "Working",
           "speaking": "Speaking", "paused": "Paused", "off": "Off", "starting": "Starting"}
@@ -236,64 +235,68 @@ class TaskbarPill:
         return self._fonts[key]
 
     def _image(self) -> Image.Image:
-        s = self._scale()
+        scale = self._scale()
         tb = taskbar()
-        th = (tb[1][3] - tb[1][1]) if tb else int(48 * s)
-        h = max(24, min(int(38 * s), th - int(8 * s)))
-        title_f = self._f("t", "seguisb.ttf|segoeuib.ttf", max(10, int(h * 0.36)))
-        sub_f = self._f("s", "segoeui.ttf", max(9, int(h * 0.29)))
-        state = self.state
-        label = LABELS.get(state, state.title())
+        th = (tb[1][3] - tb[1][1]) if tb else int(48 * scale)
+        h = max(24, min(round(38 * scale), th - round(8 * scale)))
+        active = self.state in ACTIVE
+        dim = self.state in ("off", "paused")
+        listening = self.state == "listening"
         caption = self.caption
-        sub = f"{label} \u00b7 {caption}" if caption else label
-        max_w = int(380 * s)
-        eye_w = h
-        text_w = max(title_f.getlength("Ultron"), sub_f.getlength(sub))
-        bars_w = int(26 * s) if state == "listening" else 0
-        w = int(min(max_w, eye_w + text_w + bars_w + int(18 * s)))
-        if sub_f.getlength(sub) > w - eye_w - bars_w - int(16 * s):
-            while sub and sub_f.getlength(sub + "\u2026") > w - eye_w - bars_w - int(16 * s):
-                sub = sub[:-1]
-            sub += "\u2026"
-        img = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+        label = LABELS.get(self.state, "Ready")
+        if listening:
+            caption = ""
+        if self.state == "idle" and caption:
+            label, caption = "Ultron", caption
+        elif self.state == "idle":
+            label = "Ultron"
+        title = self._f("title", "seguisb.ttf|segoeuib.ttf", max(11, round(h * (.35 if caption else .38))))
+        detail = self._f("detail", "segoeui.ttf", max(10, round(h * .29)))
+        inset = round(6 * scale)
+        left = h + round(5 * scale)
+        tail = round((43 if active else 27) * scale)
+        limit = round(320 * scale) - left - tail
+        if detail.getlength(caption) > limit:
+            while caption and detail.getlength(caption + "\u2026") > limit:
+                caption = caption[:-1]
+            caption += "\u2026"
+        w = round(left + max(title.getlength(label), detail.getlength(caption)) + tail)
+        ticks = time.monotonic()
+        # Cache the anti-aliased capsule, including the fine gradient border.
+        key = (w, h, self.hover, active, dim)
+        if key != getattr(self, "_surface_key", None):
+            factor = 3
+            width, height = w * factor, h * factor
+            img = Image.new("RGBA", (width, height))
+            draw = ImageDraw.Draw(img)
+            rim = (65, 107, 145) if active or self.hover else (55, 68, 96)
+            fill = (18, 34, 57, 252) if self.hover else (10, 18, 35, 249)
+            draw.rounded_rectangle((0, 0, width - 1, height - 1), height / 2, fill, rim, factor)
+            self._surface = img.resize((w, h), Image.Resampling.LANCZOS)
+            self._surface_key = key
+        img = self._surface.copy()
         d = ImageDraw.Draw(img)
-        fill = (36, 36, 42, 242) if self.hover else (18, 18, 22, 236)
-        d.rounded_rectangle((0, 0, w - 1, h - 1), radius=h // 2, fill=fill,
-                            outline=(255, 255, 255, 30), width=1)
-        # the mark: Ultron's faceplate; its eyes burn hotter while it works or talks
-        t = time.time() - self._t0
-        cx, cy = h // 2 + 1, h // 2
-        dim = state in ("paused", "off")
-        glow = 0.7
-        if state == "speaking":
-            glow = 0.5 + 0.5 * abs(math.sin(t * 7))
-        elif state in ("thinking", "working", "starting"):
-            glow = 0.4 + 0.5 * abs(math.sin(t * 3.4))
-        elif state == "listening":
-            glow = 0.45 + 0.55 * self.level
-        ls = int(h * 0.76)
-        img.alpha_composite(self._mark(ls, glow, dim), (cx - ls // 2, cy - ls // 2))
-        if state in ACTIVE:
-            ring = int(h * 0.47)
-            d.ellipse((cx - ring, cy - ring, cx + ring, cy + ring), outline=(70, 12, 12, 255),
-                      width=max(1, int(1.4 * s)))
-            a0 = (t * (420 if state in ("thinking", "working") else 200)) % 360
-            d.arc((cx - ring, cy - ring, cx + ring, cy + ring), a0, a0 + 100,
-                  fill=(255, 255, 255, 230) if state == "listening" else RED + (255,),
-                  width=max(1, int(1.8 * s)))
-        # text
-        x0 = eye_w + int(4 * s)
-        d.text((x0, int(h * 0.10)), "Ultron", font=title_f, fill=(240, 240, 240, 255))
-        sub_col = RED + (255,) if state == "listening" else (160, 160, 166, 255)
-        d.text((x0, int(h * 0.50)), sub, font=sub_f, fill=sub_col)
-        if bars_w:
-            bx = w - bars_w - int(8 * s)
-            for i in range(5):
-                amp = self.level * (0.55 + 0.45 * math.sin(t * 9 + i * 1.3))
-                bh = max(2, int((h * 0.55) * max(0.12, amp)))
-                x = bx + i * int(5 * s)
-                d.rounded_rectangle((x, cy - bh // 2, x + int(3 * s), cy + bh // 2),
-                                    radius=int(1.5 * s), fill=RED + (255,))
+        size = h - round(5 * scale)
+        glow = .3 if dim else .85 if not active else .7 + .3 * math.sin(ticks * 5)
+        img.alpha_composite(self._mark(size, glow, dim), (inset, (h - size) // 2))
+        color = (157, 170, 192) if dim else (235, 243, 255)
+        d.text((left, h * (.31 if caption else .47)), label, fill=color, font=title, anchor="lm")
+        if caption:
+            d.text((left, h * .71), caption, fill=(163, 187, 217), font=detail, anchor="lm")
+        cy = h // 2
+        if active:
+            for i in range(7):
+                v = (.5 + .5 * math.sin(ticks * 7 - i * 1.4))
+                amount = (.14 + self.level * .86) if listening else .46 + .50 * self.level
+                length = max(2, round(h * (.09 + .5 * amount * v)))
+                x = w - tail + round((6 + 4 * i) * scale)
+                d.rounded_rectangle((x, cy - length // 2, x + max(1, round(2.4 * scale) - 1),
+                                     cy + length // 2), 2, fill=(87 + i * 13, 233 - i * 15, 250))
+        else:
+            x, r = w - round(14 * scale), max(2, round(2.5 * scale))
+            enabled = self.menu_state().get("wake", False)
+            color = (97, 234, 210) if enabled and not dim else (119, 133, 154)
+            d.ellipse((x - r, cy - r, x + r, cy + r), fill=color)
         return img
 
     def _render(self) -> None:
@@ -350,6 +353,7 @@ class TaskbarPill:
         user32.AppendMenuW(m, SEP, 0, None)
         user32.AppendMenuW(m, CHECK if st.get("voice") else 0, 7, "Spoken replies")
         user32.AppendMenuW(m, CHECK if st.get("wake") else 0, 11, "Listen for Hey Ultron")
+        user32.AppendMenuW(m, CHECK if st.get("auto_allow") else 0, 12, "Auto-approve Ultron commands")
         user32.AppendMenuW(m, CHECK if st.get("space") else 0, 8, "Hold Space to talk")
         user32.AppendMenuW(m, SEP, 0, None)
         user32.AppendMenuW(m, 0, 9, "Exit Ultron (close everything)")

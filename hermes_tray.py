@@ -203,14 +203,14 @@ def apply_mode() -> None:
 
 
 # ---------- tray UI ----------
-COLORS = {"on": (200, 30, 40), "paused": (219, 154, 4), "off": (130, 130, 130)}
+COLORS = {"on": (72, 218, 210), "paused": (219, 154, 4), "off": (130, 130, 130)}
 
 
 _ICONS: dict = {}
 
 
 def make_icon(mode: str) -> Image.Image:
-    """Ultron's faceplate; eyes burn when on, go grey when off, plus a status dot."""
+    """Waveform with the current power state."""
     if mode not in _ICONS:
         from ultron_logo import render
 

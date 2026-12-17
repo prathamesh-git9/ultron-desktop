@@ -15,14 +15,19 @@ Ultron is a Windows taskbar assistant. Everyday launches and searches run direct
 | Esc | Collapse the interface and stop spoken audio |
 | Right-click the capsule | Power, voice and optional hold-Space controls |
 
-Say **Hey Ultron** or **Hey Ultron, what time is it?**. Say **Ultron stop** to interrupt a reply or task. After a spoken answer, the taskbar shows **your turn** for nine seconds. Speech during this interval can be sent for cloud transcription without repeating the wake phrase. Say **goodbye** to end the conversation. Background speech can also trigger a turn. Use **wake word off** or the capsule menu for push-to-talk only.
+Say **Hey Ultron** and wait for the rising tone, or say **Hey Ultron, what time is it?** in one breath. With spoken replies muted the waveform provides a visual cue. Say **Ultron stop** to interrupt a reply or task. The microphone stays available during a voice-initiated task and during replies. You have nine seconds to start a follow-up after the answer. Say **goodbye** to end a conversation and stop its active task. Use **wake word off** or the capsule menu for push-to-talk only.
+
+While a task runs, ask **What are you doing?**, ask a short general knowledge question, or set a timer. General side questions go directly to Venice with no tools or desktop history. A new spoken instruction requests cancellation before switching tasks. Corrections can carry the interrupted request as context. During a spoken task and the follow-up period, speech including background voices and speaker echo may go to cloud transcription. The text echo filter runs after transcription and can make mistakes. A typed task alone still needs the wake phrase or manual activation.
 
 With wake listening on, the microphone stays open while Ultron is on. Windows checks short audio segments for fixed phrases locally. Activated commands and follow-ups go to cloud speech services. The client keeps audio in memory. It prefers the laptop microphone array in shared mode to avoid Bluetooth headset switching. Hold Space is off by default. Try **use Indian voice**, **use British voice**, **use American voice** or **use female voice**.
 
-Every model request has a separate Hermes session and permission scope. Follow-ups within three minutes can include up to five recent exchanges. A new task, stop or failed run clears the active task context. Use **new chat** to clear the visible conversation too. A second desktop request is declined while the first is running. Stop requests are forwarded to Hermes. Work already performed by a tool cannot be undone by stopping.
+Every model request has a separate Hermes session and permission scope. Follow-ups within three minutes can include up to five recent exchanges. A new task, stop or failed run clears the active task context. Use **new chat** to clear the visible conversation too. A second typed desktop request is declined while the first is running. Stop requests are forwarded to Hermes. Work already performed by a tool cannot be undone by stopping.
+
+**Auto-approve Ultron commands** in the capsule menu is a local, opt-in setting. It answers supported Hermes command approval requests once for each matching run. It does not set a global allowlist, change Windows privileges, or skip account sign-ins. With it enabled, a misunderstood instruction or malicious content could lead to a destructive command without another prompt. Disable it for shared spaces or untrusted tasks.
 
 ## Try it
 
+- `set a timer for five minutes`, `check timers`, `cancel all timers`. Up to eight local timers run while the app stays open. Paused and off modes suppress alerts.
 - `17 times 23`, `12.5% of 240`, `what time is it?`
 - `open insta`, `open Chrome and search Instagram`, `open WhatsApp`
 - `open it in Edge instead`, `always open Instagram in Chrome`

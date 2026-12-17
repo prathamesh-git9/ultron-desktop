@@ -122,12 +122,12 @@ def test_logo_renders_at_every_icon_size():
         img = render(n)
         assert img.size == (n, n) and img.mode == "RGBA"
         a = np.asarray(img)
-        assert a[..., 3].max() == 255 and a[..., 3].min() == 0  # opaque face, clear corners
-        red = (a[..., 0] > 200) & (a[..., 1] < 90) & (a[..., 3] > 200)
-        assert red.sum() >= 2, f"no red eyes at {n}px"
+        assert a[..., 3].max() == 255 and a[..., 3].min() == 0  # opaque core, clear corners
+        accent = (a[..., 2] > 170) & (a[..., 0] < 180) & (a[..., 3] > 100)
+        assert accent.sum() >= 2, f"waveform lost at {n}px"
     dim = np.asarray(render(48, dim=True))
-    assert not ((dim[..., 0] > 200) & (dim[..., 1] < 90)).any(), "paused logo should have grey eyes"
-    assert svg().startswith("<svg") and 'class="eyes"' in svg()
+    assert not ((dim[..., 2] > 220) & (dim[..., 3] > 100)).any()
+    assert svg().startswith("<svg") and 'class="orbit"' in svg()
 
 
 def test_pages_have_the_logo():

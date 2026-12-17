@@ -34,7 +34,7 @@ COMMANDS: list[tuple[str, str]] = [
     ("new_chat", r"new chat|new conversation|start over|fresh start|clear (?:the )?chat|"
                  r"reset(?: the)?(?: chat)?|forget (?:this|that) conversation"),
     ("hide", r"hide|hide yourself|hide the panel|close the panel|close panel|go away|disappear"),
-    ("show", r"show|show yourself|show the panel|open the panel|open panel|open up|appear"),
+    ("show", r"(?:can you |could you )?open up|open yourself|show|show yourself|show the panel|open the panel|open panel|appear"),
     ("wake_off", r"stop listening|don'?t listen|ears off|wake word off|disable (?:the )?wake word|"
                  r"mic off|microphone off"),
     ("wake_on", r"start listening|ears on|wake word on|enable (?:the )?wake word|mic on|"
@@ -53,6 +53,7 @@ _BUSY = re.compile(rf"\b{WAKE_WORD}\W+(stop|cancel|abort|halt|enough|shut up|be 
 
 HELP_TEXT = (
     "Say Hey Ultron to talk, Ultron stop to interrupt, goodbye to finish. "
+    "While I work, ask what are you doing or set a timer for five minutes. "
     "After a reply, ask another question within nine seconds. "
     "Try use British voice, use Indian voice, use American voice or use female voice. "
     "Ctrl twice for text · Ctrl+Alt+M for the cloud mic · Esc to close. "
@@ -85,6 +86,8 @@ def _minutes(m: re.Match) -> float:
 
 
 def parse(text: str) -> tuple[str, dict] | None:
+    if re.fullmatch(r"(?:please )?open ultron[.!? ]*", text.strip(), re.I):
+        return "show", {}
     t = normalise(text)
     if not t or len(t.split()) > 6:
         return None

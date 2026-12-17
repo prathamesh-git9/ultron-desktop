@@ -175,7 +175,7 @@ def find_wake(text: str) -> str | None:
     return text[m.end():].strip(" ,.!?-").strip()
 
 
-def microphone(sd, rate=16000):
+def microphone(sd, rate=16000, **stream_options):
     """Use the laptop array in shared mode so Bluetooth stays in stereo playback."""
     try:
         hosts = sd.query_hostapis()
@@ -183,7 +183,8 @@ def microphone(sd, rate=16000):
             if (d["max_input_channels"] and hosts[d["hostapi"]]["name"] == "Windows WASAPI"
                     and "microphone array" in d["name"].lower()):
                 return sd.InputStream(device=i, samplerate=rate, channels=1, dtype="float32",
-                                      extra_settings=sd.WasapiSettings(exclusive=False, auto_convert=True))
+                                      extra_settings=sd.WasapiSettings(exclusive=False, auto_convert=True),
+                                      **stream_options)
     except (sd.PortAudioError, ValueError):
         pass
-    return sd.InputStream(samplerate=rate, channels=1, dtype="float32")
+    return sd.InputStream(samplerate=rate, channels=1, dtype="float32", **stream_options)

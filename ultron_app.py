@@ -7,6 +7,7 @@ import ctypes.wintypes as wt
 import http.client
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -25,6 +26,8 @@ from ultron_commands import HELP_TEXT, parse as parse_command
 from ultron_ears import Shortcuts, find_wake
 from ultron_listen import VoiceLoop
 import ultron_voice
+from ultron_timers import Countdowns
+import ultron_talk
 import ultron_youtube
 import ultron_whatsapp
 from ultron_quick import Action, Quick, instant_answer, launch
@@ -208,6 +211,15 @@ class Api:
         self._remote_stopping = threading.Event()
         self._run_lock = threading.Lock()
         self._turn_lock = threading.Lock()
+        self._pending_audio = None
+        self._audio_lock = threading.Lock()
+        self._input_worker = False
+        self._timers = Countdowns(self._timer_alert)
+        self._task_start = 0.
+        self._active_text = ""
+        self._progress = ""
+        self._stop_ok = True
+        self._aside_id = 0
         self._audio_id = 0
         self._conversation = self._transcribing = False
         self._ears = VoiceLoop(self)
@@ -220,6 +232,7 @@ class Api:
         self._run_id: str | None = None
         self._running = self._cancel = self._recording = False
         prefs = load_json(PREFS_FILE, {})
+        self._auto_allow = prefs.get("auto_allow") is True
         self._voice_on = prefs.get("voice", True)
         self._space_on = prefs.get("space", False)
         self._wake_on = prefs.get("wake", True)
@@ -263,6 +276,9 @@ class Api:
         self._js("setPower", mode, {"paused": f"Paused {text}.", "off": "Ultron is off."}.get(mode, ""))
 
     def _state(self, s: str, caption: str | None = None) -> None:
+        if self._wake_on and self._conversation and s in ("thinking", "working", "speaking"):
+            caption = "Mic on" if s == "speaking" or caption in ("listening", "replying", "working on it") else (
+                "Mic on  /  " + (caption or s).replace("_", " "))
         self._js("setState", s)
         if self._pill:
             self._pill.set_state(s, caption)
@@ -401,7 +417,16 @@ class Api:
 
     def _save_prefs(self) -> None:
         save_json(PREFS_FILE, {"voice": self._voice_on, "space": self._space_on,
-                               "wake": self._wake_on, "speaker": self._voice})
+                               "wake": self._wake_on, "speaker": self._voice, "auto_allow": self._auto_allow})
+
+    def _timer_alert(self, message):
+        if power_status()[0] != "on":
+            return
+        self._note(message)
+        if self._voice_on and not self._speaking and not self._recording:
+            self._say(message)
+        elif self._voice_on:
+            self._wake_cue()
 
     def send(self, text: str, speak: bool = False) -> None:
         """Typed in the bar. Typed questions get a written answer; spoken ones are also said."""
@@ -417,11 +442,88 @@ class Api:
             self._conversation = False
             self._ears.cancel()
             self._silence()
+        self._aside_id += 1
         cmd = parse_command(text)
+        if speak and self._speaking:
+            self._silence()
+        timer = self._timers.handle(text) if power_status()[0] == "on" else None
+        if timer:
+            self._note(timer)
+            self._say(timer, speak)
+            if speak:
+                self._follow_up()
+            return
         if cmd:
             threading.Thread(target=self._command, args=(cmd[0], cmd[1], speak), daemon=True).start()
             return
+        if speak and self._running:
+            if re.fullmatch(r"(?:what are you (?:doing|working on)|what.s happening|are you still (?:there|working)|how(?: is it|.s it) going|"
+                            r"any (?:progress|updates?)|how much longer|how long has it been|how long have you been working|are you done)[.?! ]*", text, re.I):
+                update = "I'm still working. " + (self._progress or "I'm waiting for the first result.")
+                if self._task_start:
+                    update += f" It's been {round(time.monotonic() - self._task_start)} seconds."
+                self._note(update)
+                self._say(update)
+                return
+            local = instant_answer(text)
+            if local:
+                self._note(local)
+                self._say(local)
+                return
+            if ultron_talk.is_question(text):
+                threading.Thread(target=self._aside, args=(text, self._generation, self._aside_id), daemon=True).start()
+                return
+            if self._approval_open:
+                self._state("working", "needs your permission")
+                self._note("Review the pending action or say stop before switching.")
+                return
+            threading.Thread(target=self._redirect, args=(text, self._generation), daemon=True).start()
+            return
         threading.Thread(target=self._run, args=(text, speak), daemon=True).start()
+
+    def _aside(self, text, generation, ticket):
+        try:
+            answer = ultron_talk.answer(text)
+        except Exception:
+            answer = "I couldn't answer that just now."
+        if (generation == self._generation and ticket == self._aside_id and self._conversation
+                and self._running and answer):
+            self._note(answer)
+            self._say(answer)
+
+    def _redirect(self, text, expected=None):
+        """Hand off the desktop only after the previous run stops."""
+        if expected is not None and expected != self._generation:
+            return
+        prior, topics = self._active_text, self._topics
+        correction = tasks.continues(text, topics) or bool(re.match(
+            r"^(?:no[, ]|instead |actually |change |wait[, ]|i said |not )", text, re.I))
+        context = self._context[-8:]
+        self._stop_run()
+        generation = self._generation
+        self._state("thinking", "switching tasks")
+        LOG.info("Voice redirect, correction=%s", correction)
+        end = time.monotonic() + 6
+        while self._remote_stopping.is_set() and time.monotonic() < end:
+            time.sleep(.04)
+        if (self._remote_stopping.is_set() or not self._stop_ok
+                or not self._turn_lock.acquire(timeout=max(0., end - time.monotonic()))):
+            if generation == self._generation:
+                self._idle()
+                self._note("I couldn't confirm the previous task stopped. I held the new request.")
+            return
+        try:
+            if generation != self._generation or not self._stop_ok:
+                return
+            if correction and prior:
+                self._context = context + [
+                    {"role": "user", "content": prior},
+                    {"role": "assistant", "content": "Interrupted. Some actions may already have occurred. "
+                     "Verify before resuming. Never repeat an external action or infer permission."}]
+                self._context_time, self._topics = time.monotonic(), topics
+            self._turn(text, True, correction and bool(prior))
+        finally:
+            self._turn_lock.release()
 
     def _run(self, text: str, speak: bool) -> None:
         # A second launch can change foreground focus under a pending PC action.
@@ -434,7 +536,7 @@ class Api:
         finally:
             self._turn_lock.release()
 
-    def _turn(self, text: str, speak: bool) -> None:
+    def _turn(self, text: str, speak: bool, correcting=False) -> None:
         if power_status()[0] != "on":
             self._idle()
             self._note("Ultron is paused or off. Type resume to turn it on.")
@@ -512,10 +614,16 @@ class Api:
             if self._running or self._remote_stopping.is_set():
                 self._note("Still working. Say Ultron stop to interrupt.")
                 return
-            follow = time.monotonic() - self._context_time < 180 and tasks.continues(text, self._topics)
+            follow = correcting or (time.monotonic() - self._context_time < 180 and tasks.continues(text, self._topics))
+            self._active_text, self._progress = text, ""
+            self._task_start = time.monotonic()
+            self._stop_ok = True
             if not follow:
                 self._forget_context()
-            topics = self._topics = tasks.select(text, self._topics)
+            topics = tasks.select(text, self._topics)
+            if correcting:
+                topics = tuple(dict.fromkeys((*self._topics, *topics)))
+            self._topics = topics
             # Even follow-ups have their own remote session and approval scope.
             session = self._session = "ultron-" + uuid.uuid4().hex
             history = self._career.context(topics) + self._context[-10:]
@@ -628,6 +736,8 @@ class Api:
                 elif kind == "tool.started":
                     tool = ev.get("tool", "")
                     tools_used += 1
+                    self._progress = {"pc": "I'm checking your desktop.", "web_search": "I'm searching the web.",
+                                      "web_extract": "I'm reading a page."}.get(tool, "I'm on step %d." % tools_used)
                     LOG.info("Run %s step=%d tool=%.48s elapsed=%.1fs", session[-8:], tools_used,
                              tool, time.monotonic() - started)
                     if topics == ("WhatsApp",) and tools_used > 10:
@@ -637,9 +747,21 @@ class Api:
                     self._js("onTool", tool, "" if "Sign-in" in topics else preview)
                     self._state("working", tool[:50])
                 elif kind == "approval.request":
+                    with self._run_lock:
+                        if generation != self._generation or run_id != self._run_id:
+                            return
+                        self._approval_open = True
+                        self._approval_token = uuid.uuid4().hex
+                    if (self._auto_allow and ev.get("run_id") == run_id
+                            and "once" in (ev.get("choices") or [])
+                            and self.approve("once", self._approval_token)):
+                        LOG.info("Run %s command auto-approved once", session[-8:])
+                        self._activity.add(topics, "Command auto-approved")
+                        continue
+                    if generation != self._generation:
+                        return
+                    LOG.info("Run %s needs review", session[-8:])
                     self._activity.add(topics, "Review requested")
-                    self._approval_open = True
-                    self._approval_token = uuid.uuid4().hex
                     self._js("onApproval", ev.get("description", "Action requested"),
                              ev.get("command", ""), self._approval_token)
                     if self._pill:
@@ -692,6 +814,9 @@ class Api:
 
     def _play_video(self, query, browser):
         self._forget_context()
+        self._task_start = time.monotonic()
+        self._active_text = "Play " + query + " on YouTube"
+        self._progress = "I am finding the video."
         ticket = self._generation
         self._running = True
         self._state("working", "finding video")
@@ -750,9 +875,11 @@ class Api:
             r.read()
             conn.close()
             LOG.info("Stop acknowledged HTTP %d", r.status)
-            if r.status not in (200, 404):
+            self._stop_ok = r.status in (200, 404)
+            if not self._stop_ok:
                 self._note("The gateway did not confirm stop. Check the last action.")
         except Exception:
+            self._stop_ok = False
             self._note("Could not confirm remote cancellation. Check the last action.")
         finally:
             self._remote_stopping.clear()
@@ -853,6 +980,8 @@ class Api:
             self._close()
         elif name == "show":
             self.open()
+            if spoken:
+                self._follow_up()
         elif name in ("wake_off", "wake_on"):
             self._wake_on = name == "wake_on"
             self._conversation = False
@@ -910,14 +1039,18 @@ class Api:
     def _silence(self):
         self._audio_id += 1
         self._speaking = False
+        self._speaking_text = ""
         self._js("stopAudio")
 
     def _speak(self, text: str) -> None:
         self._audio_id += 1
         ticket = self._audio_id
         self._speaking, self._speak_since = True, time.monotonic()
-        self._speaking_text = text
+        self._speaking_text = ultron_voice.spoken_text(text)
         self._state("speaking", "replying")
+        threading.Thread(target=self._render_speech, args=(text, ticket), daemon=True).start()
+
+    def _render_speech(self, text, ticket):
         try:
             from ultron_voice import render
             data = render(text, self._voice)
@@ -931,17 +1064,27 @@ class Api:
                 self._speaking = False
                 self._js("onError", "Voice unavailable. The answer is in the taskbar.")
                 self._idle()
+                self._follow_up()
 
     def audio_done(self, ticket: int) -> None:
         if ticket != self._audio_id or not self._speaking:
             return
         self._speaking = False
         self._speaking_text = ""
-        if not self._running and not self._recording:
+        if self._running:
+            self._state("working", "listening")
+        elif not self._recording:
             self._idle()
             self._follow_up()
 
+    def _wake_cue(self) -> None:
+        # Windows can suspend Web Audio in the hidden WebView.
+        if self._voice_on:
+            threading.Thread(target=self._ears.chime, daemon=True).start()
+
     def _follow_up(self) -> None:
+        if self._ears.in_phrase:
+            return  # do not reset a sentence that began during playback
         if self._conversation and self._wake_on and not self._busy_now() and not self._approval_open:
             self._ears.rearm = time.monotonic() + .2
             self._ears.begin(follow=True)
@@ -972,7 +1115,33 @@ class Api:
         self._conversation = self._wake_on
         self._ears.begin(hold=hold)
 
-    def _transcribe(self, audio, capture, woke):
+    def _submit_audio(self, audio, woke, echo):
+        # Keep the latest utterance if the previous transcription is still in flight.
+        with self._audio_lock:
+            self._pending_audio = (audio, self._capture_id, woke, echo)
+            self._transcribing = True
+            if self._input_worker:
+                return
+            self._input_worker = True
+        self._state("thinking", "hearing you")
+        threading.Thread(target=self._drain_audio, daemon=True).start()
+
+    def _drain_audio(self):
+        while True:
+            with self._audio_lock:
+                item, self._pending_audio = self._pending_audio, None
+                if item is None:
+                    self._input_worker = False
+                    return
+            if item[1] == self._capture_id:
+                self._transcribing = True
+                try:
+                    self._transcribe(*item)
+                except Exception:
+                    LOG.exception("Speech dispatch failed")
+                    self._transcribing = False
+
+    def _transcribe(self, audio, capture, woke, echo=""):
         started = time.monotonic()
         try:
             text = self._stt.transcribe(audio)
@@ -983,29 +1152,55 @@ class Api:
         self._transcribing = False
         LOG.info("Transcription %.2fs, engine=%s, audio=%.1fs", time.monotonic() - started,
                  self._stt.last_engine, len(audio) / 16000)
-        if not text:
+        if echo and (not text or tasks.is_echo(text, echo)):
+            LOG.info("Ignored playback echo")
+            if self._speaking:
+                self._state("speaking", "replying")
+            elif self._running:
+                self._state("working", "listening")
+            else:
+                self._follow_up()
+            return
+        if not text or re.fullmatch(r"\s*(?:\[.*\]|\(.*\))\s*", text):
+            if self._running or self._speaking:
+                return
             self._conversation = False
             self._idle()
             self._note("No transcript. Check the mic or speech service.")
             return
         if woke:
             command = find_wake(text)
+            if command == "":
+                LOG.info("Cloud confirmed wake phrase")
+                self._conversation = True
+                self._follow_up()
+                self._wake_cue()
+                return
             if not command:
                 # A false detection must never turn unrelated speech into an action.
-                self._follow_up() if command == "" else self._idle()
-                if command is None:
-                    self._conversation = False
+                self._idle()
+                self._conversation = False
                 return
             text = command
         if capture != self._capture_id:
             return
+        if self._conversation:
+            addressed = find_wake(text)
+            if addressed == "":
+                self._silence()
+                self._ears.begin(follow=True)
+                self._wake_cue()
+                return
+            if addressed and re.match(r"^(?:(?:hey|hi|hello|ok|okay)[, ]+)?(?:ultron|altron)\b", text, re.I):
+                text = addressed
         if not self._running:
             self._idle()
         self.send(text, speak=True)
 
     # ---------- taskbar capsule ----------
     def pill_menu_state(self) -> dict:
-        return {"mode": power_status()[0], "voice": self._voice_on, "space": self._space_on, "wake": self._wake_on}
+        return {"mode": power_status()[0], "voice": self._voice_on, "space": self._space_on, "wake": self._wake_on,
+                "auto_allow": self._auto_allow}
 
     def pill_menu(self, item: int) -> None:
         actions = {1: ("show", {}), 2: ("pause", {"minutes": 15}), 3: ("pause", {"minutes": 30}),
@@ -1013,7 +1208,11 @@ class Api:
                    7: ("unmute" if not self._voice_on else "mute", {}),
                    8: ("toggle_space", {}), 9: ("exit", {}),
                    11: ("wake_off" if self._wake_on else "wake_on", {})}
-        if item == 10:
+        if item == 12:
+            self._auto_allow = not self._auto_allow
+            self._save_prefs()
+            self._note("Command auto-approval on." if self._auto_allow else "Ask before running flagged commands.")
+        elif item == 10:
             self.listen()
         elif item in actions:
             self._command(*actions[item])
@@ -1181,7 +1380,7 @@ def main() -> None:
     common = dict(js_api=api, frameless=True, easy_drag=False, on_top=True, shadow=False,
                   resizable=False, hidden=True, x=0, y=0)
     api._bar = webview.create_window(BAR, str(HERE / "ultron_app.html"), width=BAR_W, height=40,
-                                     min_size=(120, 20), background_color="#16161a", **common)
+                                     min_size=(120, 20), background_color="#0a1223", **common)
     api._pill = TaskbarPill(api.toggle, api.pill_menu, api.pill_menu_state)
     threading.Thread(target=show_listener, args=(api, srv), daemon=True).start()
     threading.Thread(target=hotkey_loop, args=(api,), daemon=True).start()

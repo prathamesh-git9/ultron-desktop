@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 import os
+import queue
 import threading
 import time
 from collections import deque
@@ -15,6 +16,41 @@ from ultron_stt import _wav
 
 LOG = logging.getLogger("ultron")
 FOLLOW = 9.0
+
+
+class MicFrames:
+    """Capture continuously. Blocking WASAPI reads dropped parts of spoken words."""
+    def __init__(self):
+        self.frames = queue.Queue(maxsize=24)
+        self.drops = 0
+
+    def callback(self, audio, count, timing, status):
+        if status:
+            self.drops += 1
+        if self.frames.full():
+            try:
+                self.frames.get_nowait()
+                self.drops += 1
+            except queue.Empty:
+                pass
+        self.frames.put_nowait(audio.copy())
+
+    def read(self, count):
+        try:
+            frame = self.frames.get(timeout=2)
+        except queue.Empty:
+            raise TimeoutError("No mic frames for two seconds") from None
+        if len(frame) != count:
+            raise ValueError("Unexpected microphone block size")
+        return frame, False
+
+
+def level_audio(samples):
+    """Raise quiet speech before converting to 16 bit. Leave silence alone."""
+    peak = float(np.max(np.abs(samples))) if len(samples) else 0
+    if .00025 < peak < .45:
+        return samples * min(300., .55 / peak)
+    return samples
 
 
 class PhraseGate:
@@ -48,7 +84,7 @@ class PhraseGate:
 
     def detect(self, audio):
         from System.IO import MemoryStream
-        stream = MemoryStream(_wav(audio))
+        stream = MemoryStream(_wav(level_audio(audio)))
         try:
             self.engine.SetInputToWaveStream(stream)
             result = self.engine.Recognize()
@@ -81,6 +117,20 @@ class VoiceLoop(threading.Thread):
         self.closing = threading.Event()
         self.rearm = 0.0
         self.ready = False
+        self.in_phrase = False
+        self.echo = ""
+        self.interjecting = False
+
+    def chime(self):
+        try:
+            import winsound
+            t = np.arange(1840) / 16000
+            envelope = np.sin(np.pi * t / .115) ** 2
+            tone = .13 * envelope * np.sin(2 * np.pi * (620 * t + 1450 * t ** 2))
+            winsound.PlaySound(_wav(tone), winsound.SND_MEMORY | winsound.SND_NODEFAULT)
+            LOG.info("Wake tone played")
+        except Exception:
+            self.api._js("chime", "wake")
 
     def shutdown(self):
         self.closing.set()
@@ -91,6 +141,8 @@ class VoiceLoop(threading.Thread):
     def _mode(self, mode, seconds=0):
         with self.lock:
             self.revision += 1
+            self.in_phrase = self.interjecting = False
+            self.echo = ""
             self.mode = mode
             self.deadline = time.monotonic() + seconds
             self.api._recording = mode in ("hold", "manual", "follow")
@@ -139,23 +191,33 @@ class VoiceLoop(threading.Thread):
                 LOG.info("Stop phrase detected")
                 api._command("stop")
                 return
-            if mode == "idle":
-                if not phrase or api._running or api._speaking or api._transcribing:
-                    return
+            if phrase == "wake" and mode != "hold":
+                LOG.info("Wake phrase detected")
                 api._conversation = True
-                if phrase == "wake":
-                    LOG.info("Wake phrase detected")
-                    self.begin(follow=True)
-                    return
+                if api._speaking:
+                    api._silence()
+                self.begin(follow=True)
+                api._wake_cue()
+                return
+            live = self.interjecting or (api._conversation and api._wake_on and
+                    (api._running or api._speaking or api._transcribing))
+            woke = mode == "idle" and not live
+            if woke and not phrase:
+                LOG.info("Wake check %.2fs, no match", len(samples) / 16000)
+                return
+            if woke:
+                api._conversation = True
+                LOG.info("Wake with request detected")
+            echo = self.echo or (api._speaking_text if api._speaking else "")
             self._mode("idle")
-            api._transcribing = True
-            api._state("thinking", "transcribing")
-            threading.Thread(target=api._transcribe, args=(samples, api._capture_id, mode == "idle"),
-                             daemon=True).start()
+            if live:
+                LOG.info("Speech during active turn, playback=%s", bool(echo))
+            api._submit_audio(level_audio(samples), woke, echo)
 
     def _capture(self, stream):
         api = self.api
-        floor, power_check = 0.002, 0
+        floor, power_check = .00018, 0
+        report_at, peak, loud_count, frames_read = time.monotonic(), 0., 0, 0
         pre = deque(maxlen=5)
         revision = -1
         self.ready = True
@@ -182,8 +244,21 @@ class VoiceLoop(threading.Thread):
             if revision != self.revision or now < self.rearm:
                 continue
             rms = float(np.sqrt(np.mean(block * block)))
-            loud = rms > max(.005, floor * 2.8)
-            if mode != "idle" and api._pill:
+            loud = rms > max(.00022, floor * 2.6)
+            peak = max(peak, rms)
+            loud_count += int(loud)
+            frames_read += 1
+            if frames_read == 400:
+                elapsed = time.monotonic() - report_at
+                LOG.info("Mic 20s in %.1fs, max RMS %.1f dB, voiced=%d, drops=%d", elapsed,
+                         20 * np.log10(max(peak, 1e-8)), loud_count, getattr(stream, "drops", 0))
+                report_at, peak, loud_count, frames_read = time.monotonic(), 0., 0, 0
+            if loud and not self.in_phrase:
+                self.in_phrase = True
+                self.interjecting = bool(api._conversation and api._wake_on and
+                                          (api._running or api._speaking or api._transcribing))
+                self.echo = api._speaking_text if api._speaking else ""
+            if (mode != "idle" or api._conversation) and api._pill:
                 api._pill.set_level(min(1.0, rms * 22))
             if loud or frames or mode == "hold":
                 if not frames:
@@ -211,7 +286,7 @@ class VoiceLoop(threading.Thread):
                 if self._detect(np.concatenate(frames[-32:])) == "stop" and revision == self.revision:
                     api._command("stop")
                     continue
-            cutoff = 5 if mode == "idle" and busy else 10 if mode == "idle" else 14
+            cutoff = 12 if self.interjecting else 5 if mode == "idle" and busy else 8 if mode == "idle" else 13
             if not (timed_out or (mode != "hold" and frames and
                                    (quiet >= cutoff or len(frames) >= 600))):
                 continue
@@ -221,7 +296,12 @@ class VoiceLoop(threading.Thread):
             elif timed_out and revision == self.revision:
                 self.cancel()
                 api._conversation = False
-                api._idle()
+                if api._running:
+                    api._state("working", "say Hey Ultron")
+                else:
+                    api._idle()
+            self.in_phrase = self.interjecting = False
+            self.echo = ""
             frames, quiet, voiced = [], 0, 0
 
     def run(self):
@@ -236,8 +316,10 @@ class VoiceLoop(threading.Thread):
                 continue
             try:
                 self._detect(None)
-                with microphone(sd) as stream:
-                    self._capture(stream)
+                frames = MicFrames()
+                with microphone(sd, blocksize=800, callback=frames.callback) as device:
+                    LOG.info("Mic callback active, device %s", device.device)
+                    self._capture(frames)
             except Exception as exc:
                 if self.closing.is_set():
                     return

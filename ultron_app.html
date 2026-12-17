@@ -4,46 +4,51 @@
 <meta charset="utf-8">
 <title>Ultron</title>
 <style>
-  :root { --red: #ff2a2a; --red2: #b31212; --fg: #ececec; --mut: #9a9a9a; }
+  :root { --aqua: #5ce7e0; --edge: #446a92; --fg: #ecf2ff; --mut: #8fa6c3; }
   * { box-sizing: border-box; margin: 0; }
-  html, body { background: #111115; color: var(--fg); overflow: hidden;
+  html, body { background: #0a1223; color: var(--fg); overflow: hidden;
     font: 14px/1.5 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; user-select: none; }
   :root { --bar-height: 38px; }
   #wrap { display: none; position: absolute; bottom: var(--bar-height); width: 100%; }
   body.view-history #wrap { display: block; }
   #bar { position: absolute; inset: auto 0 0; height: var(--bar-height); display: flex;
-    align-items: center; gap: 6px; padding: 0 6px 0 9px; background: #16161a; }
+    align-items: center; gap: 7px; padding: 0 7px; background: linear-gradient(112deg, #10243b, #0d172b 50%, #181831); }
   .field { min-width: 0; flex: 1; position: relative; }
   #in, #ghost { color: #fff; background: transparent; width: 100%; border: 0; outline: 0;
-    font: inherit; caret-color: #ff3838; padding: 0; }
+    font: inherit; caret-color: #6adeff; padding: 0; }
   #in { position: relative; }
-  #in::placeholder { color: #aaaab2; }
-  #ghost { position: absolute; inset: 0; pointer-events: none; white-space: pre; overflow: hidden; color: #888895; }
+  #in::placeholder { color: #a2b5ce; }
+  #ghost { position: absolute; inset: 0; pointer-events: none; white-space: pre; overflow: hidden; color: #8096b5; }
   #ghost span { visibility: hidden; }
-  #status { font-size: 11px; color: #c8c8d0; white-space: nowrap; }
+  #status { font-size: 11px; color: #8ae6f3; white-space: nowrap; }
   #review { background: #522521; color: #ffd2be; border: 1px solid #a55043; border-radius: 12px;
     padding: 3px 9px; font: 12px "Segoe UI"; cursor: pointer; }
   #review[hidden] { display: none; }
   #bar .ib { height: 29px; width: 29px; }
   #bar .ib svg { width: 16px; height: 16px; }
-  #bar .logo { width: 25px; height: 25px; }
-  body.listening #mic { background: #dc2525; color: white; box-shadow: 0 0 0 var(--lvl,0px) #ff303044; }
-  body.view-history #bar { border-top: 1px solid #33333b; }
-  button:focus-visible { outline: 1px solid #ff7474; }
+  #bar .logo { width: 30px; height: 30px; }
+  body.listening #mic { background: #205b76; color: white; box-shadow: 0 0 0 var(--lvl,0px) #41e9ed40; }
+  body.view-history #bar { border-top: 1px solid #273956; }
+  button:focus-visible { outline: 1px solid #78e9fb; }
 
-  .head { display: flex; align-items: center; gap: 7px; padding: 8px 6px 4px 12px; }
+  .head::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--aqua); box-shadow: 0 0 8px #61e8da66; }
+  .head { display: flex; align-items: center; gap: 7px; padding: 10px 10px 8px 16px; }
   .logo { width: 22px; height: 22px; flex: none; }
-  body.thinking .logo .eyes, body.working .logo .eyes { animation: burn 1s ease-in-out infinite; }
-  body.speaking .logo .eyes { animation: burn .45s ease-in-out infinite; }
-  body.paused .logo .halo, body.off .logo .halo { display: none; }
-  body.paused .logo .eyes polygon, body.off .logo .eyes polygon { fill: #80808a; }
+  .logo { filter: drop-shadow(0 0 4px #3aabff50); }
+  .orbit { transform-origin: 50% 50%; }
+  body:is(.thinking,.working,.starting) .orbit { animation: orbit 3.2s linear infinite; }
+  body:is(.speaking,.listening) .logo { animation: breathe .85s ease-in-out infinite alternate; }
+  body.powered-down .logo { filter: grayscale(1); opacity: .65; }
+  @keyframes orbit { to { transform: rotate(360deg); } }
+  @keyframes breathe { to { filter: drop-shadow(0 0 5px #46e8ff90); transform: scale(1.09); } }
+  @media (prefers-reduced-motion: reduce) { .logo, .orbit { animation: none !important; } }
   .title { font-weight: 600; font-size: 13.5px; }
   .state { font-size: 10.5px; color: var(--mut); letter-spacing: .12em; text-transform: uppercase; margin-left: 3px; }
   .grow { flex: 1; }
   .ib { width: 27px; height: 27px; border-radius: 50%; border: 0; flex: none; background: transparent;
-    color: #a3a3aa; display: grid; place-items: center; cursor: pointer; }
-  .ib:hover { background: rgba(255, 42, 42, .16); color: #fff; }
-  .ib.on { color: var(--red); }
+    color: #afc1dc; display: grid; place-items: center; cursor: pointer; }
+  .ib:hover { background: #263956; color: #fff; }
+  .ib.on { color: var(--aqua); }
   .ib svg { width: 14px; height: 14px; fill: currentColor; }
   body.view-history #hist svg { transform: rotate(180deg); }
 
@@ -52,28 +57,27 @@
     align-items: center; justify-content: space-between; gap: 10px; }
   body.powered-down .power { display: flex; }
 
-  #log { overflow-y: auto; padding: 0 14px 10px; user-select: text; max-height: 330px; }
+  #log { overflow-y: auto; padding: 0 16px 14px; user-select: text; max-height: 330px; }
   body.view-history #log { max-height: 445px; }
-  #log:empty::before { content: "Ask a question or press Ctrl+Alt+M to talk.";
-    display: block; color: #7d7d85; font-size: 12.5px; padding: 4px 0 2px; }
+  #log:empty::before { content: "Say Hey Ultron or press Ctrl+Alt+M to talk.";
+    display: block; color: #8ca1c2; font-size: 12.5px; padding: 4px 0 2px; }
   #log::-webkit-scrollbar { width: 5px; } #log::-webkit-scrollbar-thumb { background: #333; border-radius: 3px; }
   .turn { padding: 2px 0; }
   .turn + .turn { border-top: 1px solid rgba(255,255,255,.05); margin-top: 6px; padding-top: 6px; }
   .msg { margin: 5px 0; white-space: pre-wrap; word-wrap: break-word; }
-  .me { color: #a9a9b1; font-size: 12.8px; }
-  .me::before { content: "You  "; color: #6f6f77; font-size: 11px; letter-spacing: .08em; }
-  .ai { color: #f2f2f2; border-left: 2px solid var(--red2); padding-left: 10px; }
-  .note { color: #b8b8bf; font-size: 13px; margin: 4px 0; }
+  .me { color: #c6daef; font-size: 12.8px; }
+  .me::before { content: "You  "; color: #81bedc; font-size: 11px; letter-spacing: .08em; }
+  .ai { color: #ecf3ff; border-left: 2px solid var(--edge); padding-left: 10px; }
+  .note { color: #b0c1db; font-size: 13px; margin: 4px 0; }
   code { background: rgba(255,255,255,.07); padding: 1px 5px; border-radius: 4px; font: 12.5px Consolas, monospace; }
-  .tool { font: 12px Consolas, monospace; color: #b06a6a; margin: 3px 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .tool { font: 12px Consolas, monospace; color: #8baace; margin: 3px 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .err { color: #ff8a8a; font-size: 13px; margin: 5px 0; }
-  .approve { border: 1px solid var(--red2); background: rgba(40,6,6,.6); border-radius: 12px; padding: 10px 12px; margin: 6px 0; }
-  .approve pre { font: 12px Consolas, monospace; color: #ffb3b3; white-space: pre-wrap; margin: 6px 0 8px; }
-  .pill { background: rgba(255,255,255,.05); border: 1px solid #3a3a3a; color: #ddd; border-radius: 999px;
+  .approve { border: 1px solid var(--edge); background: #132339; border-radius: 12px; padding: 10px 12px; margin: 6px 0; }
+  .approve pre { font: 12px Consolas, monospace; color: #d5e0ff; white-space: pre-wrap; margin: 6px 0 8px; }
+  .pill { background: rgba(255,255,255,.05); border: 1px solid #354968; color: #ddd; border-radius: 999px;
     padding: 4px 12px; margin: 2px 6px 2px 0; cursor: pointer; font: inherit; font-size: 12.5px; }
-  .pill.go { border-color: var(--red2); color: #ff6b6b; }
+  .pill.go { border-color: var(--edge); color: #77e4fb; }
   .pill:hover { color: #fff; border-color: #666; }
-  @keyframes burn { 50% { filter: brightness(1.7) drop-shadow(0 0 2px #ff2a2a); } }
 </style>
 </head>
 <body class="idle view-compact">
@@ -100,7 +104,7 @@
 </div>
 
 <div id="bar">
-  <!--LOGO--><svg class="logo" viewBox="0 0 100 100" aria-label="Ultron"><defs><linearGradient id="ul-lit" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ced3db"/><stop offset="1" stop-color="#787e88"/></linearGradient><linearGradient id="ul-shade" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#9298a2"/><stop offset="1" stop-color="#4a4f59"/></linearGradient><clipPath id="ul-left"><rect x="0" y="0" width="50" height="100"/></clipPath><filter id="ul-glow" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="3.2"/></filter></defs><polygon points="34,6 66,6 80,14 86,30 84,52 73,72 59,89 50,95 41,89 27,72 16,52 14,30 20,14" fill="url(#ul-shade)"/><polygon points="34,6 66,6 80,14 86,30 84,52 73,72 59,89 50,95 41,89 27,72 16,52 14,30 20,14" fill="url(#ul-lit)" clip-path="url(#ul-left)"/><radialGradient id="ul-spec" cx=".5" cy=".5" r=".5"><stop offset="0" stop-color="#fff" stop-opacity=".42"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></radialGradient><ellipse cx="37" cy="16" rx="17" ry="11" fill="url(#ul-spec)"/><polygon points="27,72 73,72 59,89 50,95 41,89" fill="#0a0c10" fill-opacity=".27"/><polygon points="15,32 48,41 47.5,55 21,50" fill="#1e2026"/><polygon points="85,32 52,41 52.5,55 79,50" fill="#1e2026"/><line x1="21" y1="50" x2="31" y2="72" stroke="#343840" stroke-width="1.2" stroke-opacity=".82"/><line x1="79" y1="50" x2="69" y2="72" stroke="#343840" stroke-width="1.2" stroke-opacity=".82"/><line x1="50" y1="7" x2="50" y2="40" stroke="#f0f2f6" stroke-width="1.2" stroke-opacity=".43"/><polygon points="35,72 65,72 62,75.5 38,75.5" fill="#160a0c"/><polygon points="34,6 66,6 80,14 86,30 84,52 73,72 59,89 50,95 41,89 27,72 16,52 14,30 20,14" fill="none" stroke="#101115" stroke-width="2.8" stroke-linejoin="round"/><g class="eyes"><g filter="url(#ul-glow)" class="halo"><polygon points="19,38 46,46.5 45,51.5 23,45" fill="#ff2626"/><polygon points="81,38 54,46.5 55,51.5 77,45" fill="#ff2626"/><polygon points="35,72 65,72 62,75.5 38,75.5" fill="#ff2626" fill-opacity=".45"/></g><polygon points="19,38 46,46.5 45,51.5 23,45" fill="#ff2626"/><polygon points="81,38 54,46.5 55,51.5 77,45" fill="#ff2626"/></g></svg><!--/LOGO-->
+  <!--LOGO--><svg class="logo" viewBox="0 0 100 100" role="img" aria-label="Ultron"><defs><linearGradient id="aurora" x2="1" y2="1"><stop stop-color="#53f2f0"/><stop offset=".5" stop-color="#57a1ff"/><stop offset="1" stop-color="#b37fff"/></linearGradient></defs><g class="orbit" stroke="url(#aurora)" fill="none" stroke-linejoin="round"><polygon points="84.0,50.0 86.6,55.8 87.6,62.2 86.3,68.5 82.7,73.8 77.4,77.4 71.2,79.2 65.0,79.3 59.3,78.5 54.4,77.6 50.0,77.2 45.6,77.6 40.7,78.5 35.0,79.3 28.8,79.2 22.6,77.4 17.3,73.8 13.7,68.5 12.4,62.2 13.4,55.8 16.0,50.0 19.5,45.2 22.9,41.2 25.7,37.6 27.7,33.8 29.4,29.4 31.3,24.2 34.1,18.8 38.3,13.9 43.7,10.4 50.0,9.2 56.3,10.4 61.7,13.9 65.9,18.8 68.7,24.2 70.6,29.4 72.3,33.8 74.3,37.6 77.1,41.2 80.5,45.2 84.0,50.0" stroke-width="3.2"/><polygon points="89.9,50.0 87.2,55.9 83.0,60.7 78.1,64.3 73.4,67.0 69.4,69.4 66.1,72.1 63.0,75.6 59.7,79.7 55.4,83.9 50.0,87.4 43.8,89.2 37.4,88.8 31.7,86.0 27.3,81.2 24.7,75.3 23.6,69.2 23.5,63.5 23.6,58.6 23.1,54.3 21.9,50.0 20.1,45.3 18.3,39.7 17.5,33.5 18.4,27.0 21.3,21.3 26.1,17.1 32.2,15.0 38.6,15.0 44.7,16.8 50.0,19.4 54.4,22.1 58.4,24.1 62.6,25.4 67.3,26.2 72.8,27.2 78.7,29.2 84.1,32.6 88.2,37.6 90.3,43.6 89.9,50.0" stroke-width="3.2"/><polygon points="78.1,50.0 76.9,54.3 76.4,58.6 76.5,63.5 76.4,69.2 75.3,75.3 72.7,81.2 68.3,86.0 62.6,88.8 56.2,89.2 50.0,87.4 44.6,83.9 40.3,79.7 37.0,75.6 33.9,72.1 30.6,69.4 26.6,67.0 21.9,64.3 17.0,60.7 12.8,55.9 10.1,50.0 9.7,43.6 11.8,37.6 15.9,32.6 21.3,29.2 27.2,27.2 32.7,26.2 37.4,25.4 41.6,24.1 45.6,22.1 50.0,19.4 55.3,16.8 61.4,15.0 67.8,15.0 73.9,17.1 78.7,21.3 81.6,27.0 82.5,33.5 81.7,39.7 79.9,45.3 78.1,50.0" stroke-width="4.6"/></g><path stroke="#d9ffff" stroke-width="6.8" stroke-linecap="round" d="M39 47v6 M50 39v22 M61 45v11"/></svg><!--/LOGO-->
   <div class="field"><div id="ghost" aria-hidden="true"></div>
     <input id="in" placeholder="Ask Ultron…" aria-label="Ask Ultron" autocomplete="off" spellcheck="false">
   </div>
@@ -188,6 +192,8 @@
     document.body.className = [s, ...keep].join(" ");
     $("state").textContent = LABEL[s] || s;
     $("status").textContent = s === "idle" ? "" : LABEL[s] || s;
+    if (s === "listening") $("in").placeholder = "I\u2019m listening\u2026";
+    else if ($("in").placeholder.startsWith("I\u2019m listening")) preview("");
   }
   function setView(v) {
     document.body.classList.remove("view-compact", "view-history"); document.body.classList.add("view-" + v);
@@ -272,6 +278,7 @@
   function chime(kind) {  // rising = listening, falling = stopped / paused
     try {
       ctx = ctx || new AudioContext();
+      if (ctx.state === "suspended") ctx.resume();
       const o = ctx.createOscillator(), g = ctx.createGain(), t = ctx.currentTime;
       const [a, b] = kind === "off" ? [760, 380] : [520, 880];
       o.type = "sine"; o.frequency.setValueAtTime(a, t); o.frequency.exponentialRampToValueAtTime(b, t + 0.14);
