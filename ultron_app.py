@@ -220,6 +220,7 @@ class Api:
         self._progress = ""
         self._stop_ok = True
         self._desk_job = None
+        self._last_desktop = 0
         self._team = Team(self._desktop_work, self._agent_result, self._tasks_changed)
         self._waiting_replies = []
         self._audio_id = 0
@@ -525,7 +526,13 @@ class Api:
                 job.state, job.result = "Failed", "Desktop unavailable or previous cancellation unconfirmed."
                 self._note(job.result)
                 return
+            if not job.prior or job.prior != self._last_desktop:
+                self._forget_context()
+            if job.handoff:
+                self._context = list(job.handoff)
+                self._context_time = time.monotonic()
             self._run(job.question, job.speak)
+            self._last_desktop = job.number
         finally:
             self._desk_job = None
 

@@ -45,8 +45,8 @@ class Work:
     question: str
     speak: bool
     started: float = 0
-
-
+    prior: int = 0
+    handoff: tuple = ()
     state: str = "Pending"
     result: str = ""
     ended: float = 0
@@ -82,8 +82,15 @@ class Team:
                         and not re.search(r"\b(?:yes|send|do it|go ahead|proceed|approve|submit)\b", text, re.I)):
                     role = self.latest[1]
                     self.histories[self.serial] = self.latest[2]
-            self.latest = None
             job = Work(self.serial, role or "Desktop", text, speak)
+            # Bind references at submission time. Finishing another task out of order
+            # must not silently change which draft or window the user referred to.
+            if job.role == "Desktop" and self.latest and time.monotonic() - self.latest[0] < 180:
+                if self.latest[1] == "Desktop":
+                    job.prior = self.serial - 1
+                elif continues(text) and ACTION.search(text):
+                    job.handoff = tuple(self.latest[2][-2:])
+            self.latest = None
             self.pending.append(job)
             self._schedule()
         self.changed()
@@ -132,7 +139,9 @@ class Team:
                 if job.state != "Cancelled":
                     job.result = result
                     job.state = status if job.state == "Running" else job.state
-                    if job.role != "Desktop" and job.number == self.serial and job.state == "Completed":
+                    if job.role == "Desktop" and job.number == self.serial and job.state == "Completed":
+                        self.latest = (job.ended, "Desktop", [])
+                    elif job.number == self.serial and job.state == "Completed":
                         self.latest = (job.ended, job.role, (history + [
                             {"role":"user", "content":job.question},
                             {"role":"assistant", "content":result}])[-6:])

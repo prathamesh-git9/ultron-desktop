@@ -451,3 +451,32 @@ def test_failed_agent_keeps_own_error(api):
     api.send("Research space travel")
     eventually(lambda: not api._team.busy)
     assert api.task_snapshot()["counts"]["Failed"] == 1
+
+
+def test_writer_handoff_never_reuses_old_desktop_contact(api):
+    api._team.respond = Mock(return_value="New fictional draft")
+    api.send("Find a contact on WhatsApp named Alex James")
+    eventually(lambda: not api._team.busy)
+    api.send("Write a poem about cats")
+    eventually(lambda: not api._team.busy)
+    api.send("Open it in a document")
+    eventually(lambda: not api._team.busy)
+    history = payload(api)["conversation_history"]
+    assert history[-1]["content"] == "New fictional draft"
+    assert "Alex" not in str(history)
+
+
+def test_old_desktop_context_is_not_replayed_when_a_new_job_is_pending(api):
+    import threading
+    block = threading.Event()
+    api._team.respond = lambda *a: (block.wait(3), "Paris")[1]
+    api.send("Find a contact on WhatsApp named Alex")
+    eventually(lambda: not api._team.busy)
+    api.send("What is the capital of France?")
+    api.send("Send it")
+    try:
+        eventually(lambda: api._request.call_count == 2)
+        assert not payload(api)["conversation_history"]
+    finally:
+        block.set()
+    eventually(lambda: not api._team.busy)
