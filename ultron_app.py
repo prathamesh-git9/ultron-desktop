@@ -27,7 +27,7 @@ from ultron_ears import Shortcuts, find_wake
 from ultron_listen import VoiceLoop
 import ultron_voice
 from ultron_timers import Countdowns
-import ultron_talk
+from ultron_team import Team
 import ultron_youtube
 import ultron_whatsapp
 from ultron_quick import Action, Quick, instant_answer, launch
@@ -219,7 +219,9 @@ class Api:
         self._active_text = ""
         self._progress = ""
         self._stop_ok = True
-        self._aside_id = 0
+        self._desk_job = None
+        self._team = Team(self._desktop_work, self._agent_result, self._tasks_changed)
+        self._waiting_replies = []
         self._audio_id = 0
         self._conversation = self._transcribing = False
         self._ears = VoiceLoop(self)
@@ -264,6 +266,7 @@ class Api:
         self._bar_ready = True
         self._js("setVoice", self._voice_on)
         self._js("setWake", self._wake_on)
+        self._tasks_changed()
         self._js("setSuggestions", self._quick.suggestions())
         self._push_power()
         self._idle()
@@ -293,7 +296,7 @@ class Api:
     def _busy_now(self) -> bool:
         if self._speaking and time.monotonic() - self._speak_since > 180:
             self._speaking = False
-        return self._running or self._speaking or self._recording or self._transcribing
+        return self._running or self._team.busy or self._speaking or self._recording or self._transcribing
 
     # ---------- where things go on screen (physical px) ----------
     def _scale(self) -> float:
@@ -379,6 +382,9 @@ class Api:
 
     def hide(self) -> None:
         self._conversation = False
+        self._waiting_replies.clear()
+        self._capture_id += 1
+        self._transcribing = False
         self._ears.cancel()
         self._silence()
         self._close()
@@ -398,7 +404,7 @@ class Api:
     def toggle_history(self) -> None:
         if not self._bar_open:
             self.open()
-        self._expand(not self._card_open)
+        self._expand(self._view != "history")
 
     def blurred(self) -> None:
         def later():
@@ -440,9 +446,9 @@ class Api:
             self._capture_id += 1
             self._transcribing = False
             self._conversation = False
+            self._waiting_replies.clear()
             self._ears.cancel()
             self._silence()
-        self._aside_id += 1
         cmd = parse_command(text)
         if speak and self._speaking:
             self._silence()
@@ -456,87 +462,136 @@ class Api:
         if cmd:
             threading.Thread(target=self._command, args=(cmd[0], cmd[1], speak), daemon=True).start()
             return
-        if speak and self._running:
-            if re.fullmatch(r"(?:what are you (?:doing|working on)|what.s happening|are you still (?:there|working)|how(?: is it|.s it) going|"
-                            r"any (?:progress|updates?)|how much longer|how long has it been|how long have you been working|are you done)[.?! ]*", text, re.I):
-                update = "I'm still working. " + (self._progress or "I'm waiting for the first result.")
-                if self._task_start:
-                    update += f" It's been {round(time.monotonic() - self._task_start)} seconds."
+        normalized = text.lower().strip(" .?!")
+        if normalized in ("tasks", "agents", "show tasks", "show my tasks", "open tasks", "show agents",
+                          "task manager ultron", "show the tasks", "task list"):
+            self.show_tasks()
+            return
+        if re.fullmatch(r"(?:how many (?:tasks|agents|jobs).*|(?:task|agent) status|what(?:'s| is) (?:running|pending)|"
+                        r"what (?:tasks|agents) are (?:running|pending|active))", normalized):
+            update = self._task_summary()
+            self._note(update)
+            self._say(update, speak)
+            return
+        cancel = re.fullmatch(r"(?:cancel|stop) (?:task|job) (?:number )?#?(\d+)", normalized)
+        if cancel:
+            self.cancel_task(int(cancel[1]))
+            return
+        if normalized in ("clear queue", "cancel pending tasks", "cancel queued tasks"):
+            n = len(self._team.cancel(pending_only=True))
+            self._note(f"Cancelled {n} pending tasks.")
+            return
+        if normalized in ("cancel all tasks", "stop all tasks"):
+            self._command("stop")
+            return
+        if power_status()[0] != "on":
+            self._note("Ultron is paused or off. Type resume to turn it on.")
+            return
+        if self._team.busy or self._running:
+            if re.fullmatch(r"(?:what are you (?:doing|working on)|what.s happening|are you still (?:there|working)|"
+                            r"how(?: is it|.s it) going|any (?:progress|updates?)|how much longer|"
+                            r"how long has it been|how long have you been working|are you done)", normalized):
+                update = self._task_summary()
+                if self._running and self._progress:
+                    update += " " + self._progress
                 self._note(update)
-                self._say(update)
+                self._say(update, speak)
                 return
             local = instant_answer(text)
             if local:
                 self._note(local)
-                self._say(local)
+                self._say(local, speak)
                 return
-            if ultron_talk.is_question(text):
-                threading.Thread(target=self._aside, args=(text, self._generation, self._aside_id), daemon=True).start()
-                return
-            if self._approval_open:
-                self._state("working", "needs your permission")
-                self._note("Review the pending action or say stop before switching.")
-                return
-            threading.Thread(target=self._redirect, args=(text, self._generation), daemon=True).start()
-            return
-        threading.Thread(target=self._run, args=(text, speak), daemon=True).start()
+        # The coordinator does not cancel work when it hears another instruction.
+        local = instant_answer(text) is not None
+        job = self._team.launch(text, speak, role="Desktop" if local else None)
+        if job is None:
+            self._note("The queue is full. Open Tasks to manage pending requests.")
+        elif job.state == "Pending":
+            self._note(f"Task {job.number} is waiting for {job.role}.")
+        elif job.role != "Desktop" and job.state == "Running":
+            self._state("working", job.role)
+            self._js("note", f"{job.role}  /  {text}")
 
-    def _aside(self, text, generation, ticket):
+    def _desktop_work(self, job):
+        self._desk_job = job
         try:
-            answer = ultron_talk.answer(text)
-        except Exception:
-            answer = "I couldn't answer that just now."
-        if (generation == self._generation and ticket == self._aside_id and self._conversation
-                and self._running and answer):
-            self._note(answer)
-            self._say(answer)
-
-    def _redirect(self, text, expected=None):
-        """Hand off the desktop only after the previous run stops."""
-        if expected is not None and expected != self._generation:
-            return
-        prior, topics = self._active_text, self._topics
-        correction = tasks.continues(text, topics) or bool(re.match(
-            r"^(?:no[, ]|instead |actually |change |wait[, ]|i said |not )", text, re.I))
-        context = self._context[-8:]
-        self._stop_run()
-        generation = self._generation
-        self._state("thinking", "switching tasks")
-        LOG.info("Voice redirect, correction=%s", correction)
-        end = time.monotonic() + 6
-        while self._remote_stopping.is_set() and time.monotonic() < end:
-            time.sleep(.04)
-        if (self._remote_stopping.is_set() or not self._stop_ok
-                or not self._turn_lock.acquire(timeout=max(0., end - time.monotonic()))):
-            if generation == self._generation:
-                self._idle()
-                self._note("I couldn't confirm the previous task stopped. I held the new request.")
-            return
-        try:
-            if generation != self._generation or not self._stop_ok:
+            end = time.monotonic() + 6
+            while self._remote_stopping.is_set() and time.monotonic() < end and job.state != "Cancelled":
+                time.sleep(.04)
+            if job.state == "Cancelled":
                 return
-            if correction and prior:
-                self._context = context + [
-                    {"role": "user", "content": prior},
-                    {"role": "assistant", "content": "Interrupted. Some actions may already have occurred. "
-                     "Verify before resuming. Never repeat an external action or infer permission."}]
-                self._context_time, self._topics = time.monotonic(), topics
-            self._turn(text, True, correction and bool(prior))
+            if self._remote_stopping.is_set() or not self._stop_ok or power_status()[0] != "on":
+                job.state, job.result = "Failed", "Desktop unavailable or previous cancellation unconfirmed."
+                self._note(job.result)
+                return
+            self._run(job.question, job.speak)
         finally:
-            self._turn_lock.release()
+            self._desk_job = None
+
+    def _agent_result(self, job):
+        if job.role != "Desktop":
+            self._js("note", f"{job.role}  /  {job.result}")
+            self._preview(job.result)
+            if job.speak and self._conversation and self._voice_on:
+                if self._speaking or self._recording or self._transcribing:
+                    self._waiting_replies.append(job.result)
+                else:
+                    self._say(job.result)
+        if not self._busy_now():
+            self._idle()
+            if job.result:
+                self._preview(job.result)
+            self._follow_up()
+        elif self._team.busy and not self._recording and not self._speaking:
+            self._state("working", self._progress or "agents active")
+
+    def _task_summary(self):
+        board = self.task_snapshot()
+        c = board["counts"]
+        return (f"{board['total']} tasks in this session. {c['Running']} running, {c['Pending']} pending, "
+                f"{c['Completed']} completed, {c['Failed']} failed, {c['Cancelled']} cancelled.")
+
+    def task_snapshot(self):
+        return self._team.snapshot()
+
+    def _tasks_changed(self):
+        snap = self.task_snapshot()
+        count = snap["counts"]["Running"] + snap["counts"]["Pending"]
+        self._js("taskCount", count)
+        if self._view == "tasks":
+            self._js("renderTasks", snap)
+
+    def show_tasks(self):
+        if self._view == "tasks" and self._bar_open:
+            self._expand(False)
+            return
+        if not self._bar_open:
+            self.open()
+        self._view, self._card_open = "tasks", True
+        self._js("setView", "tasks")
+        self._js("renderTasks", self.task_snapshot())
+        self._place_bar()
+
+    def cancel_task(self, number):
+        matched = self._team.cancel(int(number))
+        if self._desk_job and self._desk_job in matched:
+            self._stop_run()
+        self._note(f"Task {number} cancelled." if matched else "That task is no longer active.")
+        if not self._busy_now():
+            self._idle()
 
     def _run(self, text: str, speak: bool) -> None:
-        # A second launch can change foreground focus under a pending PC action.
-        # Never queue a command to execute unexpectedly after an earlier task.
+        # Only the desktop worker may hold input focus. The queue lives in Team.
         if self._remote_stopping.is_set() or not self._turn_lock.acquire(blocking=False):
-            self._note("Another task is active. Say Ultron stop to switch tasks.")
+            self._note("The desktop is busy.")
             return
         try:
             self._turn(text, speak)
         finally:
             self._turn_lock.release()
 
-    def _turn(self, text: str, speak: bool, correcting=False) -> None:
+    def _turn(self, text: str, speak: bool) -> None:
         if power_status()[0] != "on":
             self._idle()
             self._note("Ultron is paused or off. Type resume to turn it on.")
@@ -557,8 +612,10 @@ class Api:
             self._forget_context()
             self._context = [{"role": "user", "content": text}, {"role": "assistant", "content": answer}]
             self._context_time = time.monotonic()
+            if self._desk_job:
+                self._desk_job.result = answer
             self._note(answer)
-            if speak and not self._busy_now():
+            if speak and not self._speaking:
                 self._say(answer)
                 self._follow_up()
             return
@@ -592,6 +649,10 @@ class Api:
                     self._context = []
                     self._topics = tasks.select(text)
             if note is not None:
+                if self._desk_job:
+                    self._desk_job.result = note
+                    if "Couldn't open" in note:
+                        self._desk_job.state = "Failed"
                 if not self._busy_now():
                     self._idle()
                 self._note(note)
@@ -607,6 +668,9 @@ class Api:
                 return
         except (ValueError, OSError) as exc:
             self._idle()
+            if self._desk_job:
+                self._desk_job.state = "Failed"
+                self._desk_job.result = "Shortcut failed."
             self._note(f"Shortcut failed. {exc}")
             return
 
@@ -614,15 +678,15 @@ class Api:
             if self._running or self._remote_stopping.is_set():
                 self._note("Still working. Say Ultron stop to interrupt.")
                 return
-            follow = correcting or (time.monotonic() - self._context_time < 180 and tasks.continues(text, self._topics))
+            if self._desk_job and self._desk_job.state == "Cancelled":
+                return
+            follow = time.monotonic() - self._context_time < 180 and tasks.continues(text, self._topics)
             self._active_text, self._progress = text, ""
             self._task_start = time.monotonic()
             self._stop_ok = True
             if not follow:
                 self._forget_context()
             topics = tasks.select(text, self._topics)
-            if correcting:
-                topics = tuple(dict.fromkeys((*self._topics, *topics)))
             self._topics = topics
             # Even follow-ups have their own remote session and approval scope.
             session = self._session = "ultron-" + uuid.uuid4().hex
@@ -702,6 +766,9 @@ class Api:
                 self._running = False
                 self._idle()
                 self._forget_context()
+                if self._desk_job:
+                    self._desk_job.state = "Failed"
+                    self._desk_job.result = "Gateway unavailable."
                 self._activity.add(topics, "Gateway unavailable")
                 self._note(f"Can't reach Ultron's core ({e}). It may still be starting.")
             return
@@ -798,12 +865,19 @@ class Api:
         LOG.info("Run %s ended steps=%d failed=%s elapsed=%.1fs", session[-8:], tools_used,
                  failed, time.monotonic() - started)
         self._activity.add(topics, "Run failed" if failed else "Reply received")
+        if self._desk_job and self._desk_job.state != "Cancelled":
+            self._desk_job.result = reply
+            if failed:
+                self._desk_job.state = "Failed"
         self._js("onDone", reply, failed)
         if generation != self._generation:
             return
         self._running = False
-        if speak and self._voice_on and reply and not failed:
-            self._speak(reply)
+        if speak and self._voice_on and reply and not failed and self._conversation:
+            if self._speaking or self._recording or self._transcribing:
+                self._waiting_replies.append(reply)
+            else:
+                self._speak(reply)
         else:
             self._idle()
         if generation != self._generation:
@@ -833,12 +907,16 @@ class Api:
                 self._context_time = time.monotonic()
                 LOG.info("Video dispatch %.2fs", time.monotonic() - start)
         except (ValueError, OSError):
+            if self._desk_job:
+                self._desk_job.state = "Failed"
             note = "I couldn't open YouTube in that browser."
         finally:
             if ticket == self._generation:
                 self._running = False
                 self._idle()
         if ticket == self._generation:
+            if self._desk_job:
+                self._desk_job.result = note
             self._note(note)
             # Do not transcribe the first seconds of media as a new request.
             self._conversation = False
@@ -901,6 +979,8 @@ class Api:
             threading.Thread(target=self._cancel_remote, args=(run_id,), daemon=True).start()
 
     def _stop_all(self) -> None:
+        self._team.cancel()
+        self._waiting_replies.clear()
         self._capture_id += 1
         self._conversation = self._transcribing = False
         self._ears.cancel()
@@ -997,7 +1077,16 @@ class Api:
             self._save_prefs()
             self._note("Hold Space to talk is " + ("on." if self._space_on else "off."))
         elif name == "end_conversation":
-            self._stop_all()
+            self._conversation = False
+            self._capture_id += 1
+            self._transcribing = False
+            self._ears.cancel()
+            self._waiting_replies.clear()
+            self._silence()
+            if self._team.busy:
+                self._state("working", "agents active")
+            else:
+                self._idle()
             self._note("Conversation ended. Say Hey Ultron to start again.")
         elif name == "help":
             self._note(HELP_TEXT)
@@ -1071,7 +1160,9 @@ class Api:
             return
         self._speaking = False
         self._speaking_text = ""
-        if self._running:
+        if self._waiting_replies and self._conversation and self._voice_on:
+            self._say(self._waiting_replies.pop(0))
+        elif self._running or self._team.busy:
             self._state("working", "listening")
         elif not self._recording:
             self._idle()
@@ -1085,6 +1176,9 @@ class Api:
     def _follow_up(self) -> None:
         if self._ears.in_phrase:
             return  # do not reset a sentence that began during playback
+        if self._waiting_replies and self._conversation and self._voice_on and not self._busy_now():
+            self._say(self._waiting_replies.pop(0))
+            return
         if self._conversation and self._wake_on and not self._busy_now() and not self._approval_open:
             self._ears.rearm = time.monotonic() + .2
             self._ears.begin(follow=True)
@@ -1208,7 +1302,9 @@ class Api:
                    7: ("unmute" if not self._voice_on else "mute", {}),
                    8: ("toggle_space", {}), 9: ("exit", {}),
                    11: ("wake_off" if self._wake_on else "wake_on", {})}
-        if item == 12:
+        if item == 13:
+            self.show_tasks()
+        elif item == 12:
             self._auto_allow = not self._auto_allow
             self._save_prefs()
             self._note("Command auto-approval on." if self._auto_allow else "Ask before running flagged commands.")
@@ -1228,6 +1324,8 @@ class Api:
                     self._push_power()
                     if not self._busy_now():
                         self._idle()
+                if self._view == "tasks" and self._bar_open and self._team.busy:
+                    self._tasks_changed()
                 if mode == "on" and not self._busy_now() and time.time() > next_health:
                     next_health = time.time() + (20 if self._pill and self._pill.state == "idle" else 3)
                     up = _core_up()

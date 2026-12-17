@@ -200,7 +200,7 @@ class VoiceLoop(threading.Thread):
                 api._wake_cue()
                 return
             live = self.interjecting or (api._conversation and api._wake_on and
-                    (api._running or api._speaking or api._transcribing))
+                    (api._running or api._team.busy or api._speaking or api._transcribing))
             woke = mode == "idle" and not live
             if woke and not phrase:
                 LOG.info("Wake check %.2fs, no match", len(samples) / 16000)
@@ -256,7 +256,7 @@ class VoiceLoop(threading.Thread):
             if loud and not self.in_phrase:
                 self.in_phrase = True
                 self.interjecting = bool(api._conversation and api._wake_on and
-                                          (api._running or api._speaking or api._transcribing))
+                                          (api._running or api._team.busy or api._speaking or api._transcribing))
                 self.echo = api._speaking_text if api._speaking else ""
             if (mode != "idle" or api._conversation) and api._pill:
                 api._pill.set_level(min(1.0, rms * 22))
@@ -273,7 +273,7 @@ class VoiceLoop(threading.Thread):
             timed_out = mode != "idle" and now >= self.deadline
             if mode == "follow" and voiced and self.deadline > 0:
                 timed_out = len(frames) >= 900
-            busy = api._running or api._speaking or api._transcribing
+            busy = api._running or api._team.busy or api._speaking or api._transcribing
             if mode == "idle" and not busy and len(frames) == 100:
                 # Bound recognition work when a fan or a video keeps the mic above threshold.
                 # A possible command must reach its natural endpoint before dispatch.
@@ -296,7 +296,7 @@ class VoiceLoop(threading.Thread):
             elif timed_out and revision == self.revision:
                 self.cancel()
                 api._conversation = False
-                if api._running:
+                if api._running or api._team.busy:
                     api._state("working", "say Hey Ultron")
                 else:
                     api._idle()

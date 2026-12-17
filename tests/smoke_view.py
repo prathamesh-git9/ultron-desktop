@@ -42,6 +42,18 @@ def main():
             assert js("document.getElementById('review').hidden")
             assert js("document.querySelectorAll('.approve').length") == 0
             assert not app.user32.IsWindowVisible(app._hwnd(app.BAR))
+            api._js("setView", "tasks")
+            api._js("renderTasks", {"total": 3, "counts": {"Running": 1, "Pending": 1, "Completed": 1},
+                "rows": [{"role": "Desktop", "state": state, "seconds": 2, "id": i,
+                          "title": "A <b>safe</b> task", "result": "Answer" if i == 2 else ""}
+                         for i, state in enumerate(["Running", "Pending", "Completed"])]})
+            assert js("document.querySelectorAll('.job').length") == 3
+            assert js("document.querySelectorAll('.job button').length") == 2
+            assert not js("document.querySelector('.jobTitle b') !== null")
+            assert js("document.getElementById('tasksPanel').offsetHeight") > 0
+            assert js("document.getElementById('bar').scrollWidth <= window.innerWidth")
+            api._js("setView", "compact")
+            assert js("document.getElementById('wrap').offsetHeight") == 0
             results.append(True)
         finally:
             view.destroy()

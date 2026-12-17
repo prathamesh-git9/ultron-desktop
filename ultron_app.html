@@ -78,13 +78,44 @@
     padding: 4px 12px; margin: 2px 6px 2px 0; cursor: pointer; font: inherit; font-size: 12.5px; }
   .pill.go { border-color: var(--edge); color: #77e4fb; }
   .pill:hover { color: #fff; border-color: #666; }
+  body.view-tasks #wrap { display:block; }
+  body.view-tasks #log, body.view-tasks #new, body.view-tasks #voice,
+  body.view-tasks .state, body.view-tasks .power { display:none; }
+  #tasksPanel { display:none; padding: 2px 14px 12px; }
+  body.view-tasks #tasksPanel { display:block; }
+  body.view-tasks #jobs { background:#173952; color:#7ff6ee; }
+  #jobs { position:relative; }
+  #jobCount:not(:empty) { position:absolute; top:-2px; right:-3px; border-radius:9px;
+    background:#70f1db; color:#0a1a28; min-width:15px; padding:0 3px; font: bold 10px/15px 'Segoe UI'; }
+  #metrics { display:grid; grid-template-columns: repeat(4,1fr); gap:6px; margin:4px 0 11px; }
+  #metrics div { padding:7px 10px; background:#121f35; border:1px solid #253754; border-radius:10px;
+    color:#aabed8; font-size:11px; }
+  #metrics strong { display:block; font-size:19px; line-height:1.15; color:#f1f6ff; font-weight:600; }
+  #metrics div:nth-child(2) strong { color:#67e7d8; }
+  #metrics div:nth-child(3) strong { color:#f2c786; }
+  #jobsList { max-height:321px; overflow:auto; scrollbar-width:thin; scrollbar-color:#324766 transparent; }
+  .job { display:flex; gap:9px; align-items:center; padding:9px 2px; border-top:1px solid #1e304a; }
+  .job .dot { width:7px; height:7px; border-radius:50%; background:#7892bc; flex-shrink:0; }
+  .job.Running .dot { background:#54e7d2; box-shadow:0 0 9px #54e7d280; }
+  .job.Pending .dot { background:#fdc776; }
+  .job.Failed .dot { background:#ff8b89; }
+  .jobInfo { min-width:0; flex:1; }
+  .job small { display:block; font-size:11px; color:#98b2d1; margin-bottom:2px; }
+  .job summary { cursor:pointer; }
+  .jobTitle { font-size:13px; overflow-wrap:anywhere; color:#ebf3ff; }
+  .jobResult { user-select:text; white-space:pre-wrap; overflow-wrap:anywhere; font-size:12px;
+    padding:8px; background:#111e33; border-radius:7px; color:#bcd3ec; margin-top:5px; }
+  .job button { border:1px solid #415473; background:#172944; border-radius:8px;
+    padding:4px 9px; color:#d5e7ff; cursor:pointer; }
+  .job button:hover { color:#ffb0ac; border-color:#ca7f86; }
+  .noJobs { color:#9ab0cd; padding:8px 2px; font-size:13px; }
 </style>
 </head>
 <body class="idle view-compact">
 <div id="wrap">
   <div class="head">
 
-    <span class="title">Ultron</span><span class="state" id="state">Ready</span>
+    <span class="title" id="heading">Ultron</span><span class="state" id="state">Ready</span>
     <span class="grow"></span>
     <button class="ib on" id="voice" title="Spoken replies">
       <svg viewBox="0 0 24 24"><path d="M3 10v4h4l5 5V5L7 10H3zm13.5 2A4.5 4.5 0 0 0 14 8v8a4.5 4.5 0 0 0 2.5-4zM14 3.2v2.1a7 7 0 0 1 0 13.4v2.1a9 9 0 0 0 0-17.6z"/></svg>
@@ -100,6 +131,7 @@
   <div class="power" id="power"><span id="powertext">Ultron is off.</span>
     <button class="pill go" id="poweron">Turn on</button></div>
 
+  <div id="tasksPanel"><div id="metrics"></div><div id="jobsList"></div></div>
   <div id="log"></div>
 </div>
 
@@ -112,6 +144,10 @@
   <button id="review" hidden>Review</button>
   <button class="ib" id="mic" title="Cloud mic (Ctrl+Alt+M)">
     <svg viewBox="0 0 24 24"><path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11z"/></svg>
+  </button>
+  <button class="ib" id="jobs" title="Tasks and agents (Ctrl+J)" aria-label="Tasks and agents">
+    <svg viewBox="0 0 24 24"><path d="M2 5h4v4H2zm7 0h13v2H9zM2 12h4v4H2zm7 0h13v2H9zM2 19h4v3H2zm7 0h13v2H9z"/></svg>
+    <span id="jobCount"></span>
   </button>
   <button class="ib" id="hist" title="Conversation (Ctrl+Up)">
     <svg viewBox="0 0 24 24"><path d="M7.4 15.4 12 10.8l4.6 4.6L18 14l-6-6-6 6z"/></svg>
@@ -156,6 +192,43 @@
       e.preventDefault(); input.value = last; suggest();
     }
   });
+  $("jobs").onclick = () => pywebview.api.show_tasks();
+  document.addEventListener("keydown", e => {
+    if (e.ctrlKey && e.key.toLowerCase() === "j") { e.preventDefault(); pywebview.api.show_tasks(); }
+  });
+  function taskCount(n) { $("jobCount").textContent = n || ""; }
+  function node(tag, name, text) {
+    const el = document.createElement(tag); el.className = name;
+    if (text !== undefined) el.textContent = text;
+    return el;
+  }
+  function renderTasks(data) {
+    const metrics=$("metrics"), list=$("jobsList");
+    const opened=new Set([...list.querySelectorAll("details[open]")].map(d=>d.dataset.id));
+    const pos=list.scrollTop;
+    metrics.replaceChildren(); list.replaceChildren();
+    for (const [label, value] of [["Total",data.total],["Running",data.counts.Running],
+      ["Pending",data.counts.Pending],["Completed",data.counts.Completed]]) {
+      const d=node("div",""); d.append(node("strong","",value),document.createTextNode(label)); metrics.append(d);
+    }
+    if (!data.total) list.append(node("div","noJobs","No tasks yet. Ask Ultron to research a topic or draft a note."));
+    for (const task of data.rows) {
+      const row=node("div","job "+task.state), info=node("div","jobInfo");
+      row.append(node("span","dot"),info);
+      const seconds=task.state==="Pending" ? "" : "  /  "+task.seconds+"s";
+      info.append(node("small","","#"+task.id+"  /  "+task.role+"  /  "+task.state+seconds));
+      if (task.result) {
+        const d=node("details",""); d.dataset.id=String(task.id); d.open=opened.has(d.dataset.id);
+        d.append(node("summary","jobTitle",task.title),node("div","jobResult",task.result)); info.append(d);
+      } else info.append(node("div","jobTitle",task.title));
+      if (["Running","Pending"].includes(task.state)) {
+        const b=node("button","",task.state==="Pending"?"Remove":"Stop");
+        b.onclick=()=>{b.disabled=true;pywebview.api.cancel_task(task.id);}; row.append(b);
+      }
+      list.append(row);
+    }
+    list.scrollTop=pos; taskCount(data.counts.Running+data.counts.Pending);
+  }
   $("mic").onclick = () => { input.focus(); pywebview.api.listen(); };
   $("review").onclick = () => {
     if (!document.body.classList.contains("view-history")) pywebview.api.toggle_history();
@@ -196,7 +269,8 @@
     else if ($("in").placeholder.startsWith("I\u2019m listening")) preview("");
   }
   function setView(v) {
-    document.body.classList.remove("view-compact", "view-history"); document.body.classList.add("view-" + v);
+    $("heading").textContent = v === "tasks" ? "Tasks and agents" : "Ultron";
+    document.body.classList.remove("view-compact", "view-history", "view-tasks"); document.body.classList.add("view-" + v);
     scroll(); fit();
   }
   function setPower(mode, text) {

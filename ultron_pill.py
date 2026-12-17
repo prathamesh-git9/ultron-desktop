@@ -342,6 +342,7 @@ class TaskbarPill:
         m = user32.CreatePopupMenu()
         GRAY, CHECK, SEP = 0x1, 0x8, 0x800
         user32.AppendMenuW(m, 0, 1, "Open Ultron\tCtrl, Ctrl")
+        user32.AppendMenuW(m, 0, 13, "Tasks and agents")
         user32.AppendMenuW(m, 0, 10, "Microphone\tCtrl+Alt+M")
         user32.AppendMenuW(m, SEP, 0, None)
         mode = st.get("mode", "on")

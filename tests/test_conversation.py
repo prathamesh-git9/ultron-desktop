@@ -311,24 +311,6 @@ def test_echo_is_not_a_command(api):
     assert not tasks.is_echo("No I meant the blue one", "The first one is green")
 
 
-def test_voice_correction_keeps_only_relevant_task(api):
-    api._conversation = api._running = True
-    api._voice_on = False
-    api._active_text = "Find a contact on WhatsApp named Alex James"
-    api._topics = ("WhatsApp",)
-    api._redirect("No, I meant Alex Jones")
-    assert payload(api)["conversation_history"][0]["content"] == "Find a contact on WhatsApp named Alex James"
-    assert "Interrupted" in payload(api)["conversation_history"][1]["content"]
-
-
-def test_new_spoken_task_starts_clean(api):
-    api._conversation = api._running = True
-    api._voice_on = False
-    api._active_text = "Find my dentist"
-    api._redirect("Find a film about space")
-    assert not payload(api)["conversation_history"]
-
-
 def test_voice_status_leaves_running_task_alone(api):
     api._conversation = api._running = True
     api._say = Mock()
@@ -336,39 +318,6 @@ def test_voice_status_leaves_running_task_alone(api):
     assert api._running
     api._say.assert_called_once()
     api._request.assert_not_called()
-
-
-def test_side_question_does_not_replace_desktop_task(api, monkeypatch):
-    api._running = api._conversation = True
-    api._active_text = "Find a movie"
-    api._say = Mock()
-    monkeypatch.setattr(app.ultron_talk, "answer", lambda text: "Paris")
-    api._aside("What is the capital of France?", api._generation, api._aside_id)
-    api._say.assert_called_once_with("Paris")
-    assert api._running and api._active_text == "Find a movie"
-    api._aside("What is the capital of Spain?", api._generation - 1, api._aside_id)
-    assert api._say.call_count == 1
-    api._request.assert_not_called()
-
-
-def test_side_question_router():
-    assert app.ultron_talk.is_question("What is a black hole?")
-    assert not app.ultron_talk.is_question("Open a new tab")
-    assert not app.ultron_talk.is_question("What is on my screen?")
-
-
-def test_second_interruption_does_not_block_audio_worker(api, monkeypatch):
-    import threading
-    worker = threading.Event()
-    release = threading.Event()
-    def redirect(text, expected):
-        worker.set()
-        release.wait(2)
-    api._running = True
-    monkeypatch.setattr(api, "_redirect", redirect)
-    api.send("No, I meant blue", speak=True)
-    assert worker.wait(1)
-    release.set()
 
 
 def test_personal_approval_preference_is_per_run_only(api):
@@ -409,3 +358,96 @@ def test_timer_fires_once():
     assert event.wait(3)
     alert.assert_called_once()
     assert not timers.pending
+
+
+def eventually(predicate):
+    for _ in range(150):
+        if predicate():
+            return
+        time.sleep(.015)
+    assert predicate()
+
+
+def test_agents_keep_desktop_running_when_woken(api):
+    import threading
+    block = threading.Event()
+    entered = threading.Event()
+    def task(text, speak):
+        api._running = True
+        entered.set()
+        block.wait(3)
+        api._running = False
+    api._run = task
+    api._wake_cue = Mock()
+    api._voice_on = False
+    api._team.respond = Mock(return_value="Paris")
+    api.send("Open my calendar")
+    assert entered.wait(1)
+    try:
+        api._ears.gate = Mock(detect=lambda x: "wake")
+        api._ears._dispatch(np.ones(4000), "idle", api._ears.revision)
+        assert api._ears.mode == "follow" and api._running
+        api.send("What is the capital of France?", True)
+        eventually(lambda: api.task_snapshot()["counts"]["Completed"] == 1)
+        api.send("Open my calculator", True)
+        counts = api.task_snapshot()["counts"]
+        assert counts["Running"] == counts["Pending"] == 1 and api._running
+        api.send("How many tasks are running?", True)
+        assert "1 running, 1 pending" in api._task_summary()
+        api.send("cancel task 3")
+        assert api.task_snapshot()["counts"]["Cancelled"] == 1
+        assert api._running and not api._cancel
+    finally:
+        block.set()
+    eventually(lambda: not api._team.busy)
+
+
+def test_separate_agent_lanes_and_cancelled_results(api):
+    import threading
+    release = threading.Event()
+    api._team.respond = lambda *a: (release.wait(3), "result")[1]
+    api._run = lambda *a: release.wait(3)
+    try:
+        for msg in ("Open my inbox", "Open calculator", "Research computing history",
+                    "Write a haiku about clouds", "What is recursion?", "Explain algebra"):
+            api.send(msg)
+        snap = api.task_snapshot()
+        assert snap["total"] == 6 and snap["counts"]["Running"] == 4 and snap["counts"]["Pending"] == 2
+        assert set(row["role"] for row in snap["rows"]) == {"Desktop","Writer","Research","Conversation"}
+        api.cancel_task(4)
+    finally:
+        release.set()
+    eventually(lambda: not api._team.busy)
+    snap = api.task_snapshot()
+    assert snap["counts"]["Completed"] == 5 and snap["counts"]["Cancelled"] == 1
+    assert not next(row["result"] for row in snap["rows"] if row["id"] == 4)
+
+
+def test_agent_follow_up_is_scoped(api):
+    api._team.respond = Mock(return_value="A draft")
+    api.send("Write a poem about trains")
+    eventually(lambda: not api._team.busy)
+    api.send("Make it shorter")
+    eventually(lambda: not api._team.busy)
+    assert api._team.respond.call_args.args[0] == "Writer"
+    assert api._team.respond.call_args.args[3][0]["content"] == "Write a poem about trains"
+    api.send("What is a comet?")
+    eventually(lambda: not api._team.busy)
+    assert not api._team.respond.call_args.args[3]
+
+
+def test_classifier_keeps_actions_in_desktop_lane():
+    from ultron_team import classify
+    assert classify("What is a black hole?") == "Conversation"
+    assert classify("write a short essay") == "Writer"
+    assert classify("Research the history of the internet") == "Research"
+    for s in ("Open a new tab", "What is on my screen?", "write a note and send it",
+              "research my private documents", "open WhatsApp and send hi to Alex"):
+        assert not classify(s)
+
+
+def test_failed_agent_keeps_own_error(api):
+    api._team.respond = Mock(side_effect=RuntimeError())
+    api.send("Research space travel")
+    eventually(lambda: not api._team.busy)
+    assert api.task_snapshot()["counts"]["Failed"] == 1
