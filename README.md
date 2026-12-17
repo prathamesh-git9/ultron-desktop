@@ -19,6 +19,7 @@ The mic stays closed while idle. The app prefers a shared-mode laptop microphone
 
 ## Try it
 
+- `17 times 23`, `12.5% of 240`, `what time is it?`
 - `open insta`, `open Chrome and search Instagram`, `open WhatsApp`
 - `open it in Edge instead`, `always open Instagram in Chrome`
 - `open downloads`, `search my PC for invoice files`, `search YouTube for piano music`
@@ -27,6 +28,8 @@ The mic stays closed while idle. The app prefers a shared-mode laptop microphone
 - `task history`, `vault activity`, `clear task history`, `new chat`
 
 Ultron ranks launch suggestions by successful dispatch count. Dispatch means Windows accepted the launch request. The app may still be starting. Shortcuts support up to six known targets. Search terms are excluded from the on-disk launch counts.
+
+You can save a job profile with phrases like `remember my target role is backend engineer`, `remember my job location is Dublin`, `remember my work style is hybrid` and `my CV path is C:\Documents\CV.docx`. Check it with `my job profile` or clear it with `forget my job profile`. These defaults are stored locally and added to career requests. The CV is read only when a tool opens it.
 
 For more complex tasks, try asking Ultron to find a current role on an employer's site, tailor a copy of your CV from verified experience and draft a recruiter email. The task guide also covers WhatsApp contact search, account forms and code improvement proposals. These are instructions for Hermes. Results depend on the enabled tools, model, account access and the target site's UI. Check generated documents and review irreversible actions. Model instructions alone cannot enforce a security boundary.
 

@@ -8,6 +8,8 @@ import re
 import threading
 import time
 from dataclasses import dataclass
+from datetime import datetime
+from decimal import Decimal
 from pathlib import Path
 from urllib.parse import quote, quote_plus
 
@@ -77,6 +79,41 @@ def clean(text: str) -> str:
 def canonical(name: str) -> str:
     name = name.lower().strip()
     return ALIASES.get(name, name)
+
+
+def instant_answer(text):
+    """Deliberately small grammar. No expression interpreter or executable input."""
+    if len(text) > 160:
+        return None
+    s = clean(text).lower().rstrip("?!. ")
+    s = re.sub(r"^(?:what(?:'s| is)|tell me|calculate|work out|how much is) ", "", s)
+    if s in ("time", "the time", "time now", "the time now", "time is it", "current time"):
+        return datetime.now().strftime("%H:%M")
+    if s in ("date", "today's date", "the date", "the date today", "day is it", "day is it today"):
+        return datetime.now().strftime("%A, %d %B %Y")
+    s = re.sub(r"[.,]? (?:please )?(?:reply (?:with )?only (?:with )?(?:the )?number|"
+               r"just the number|reply with only the number)$", "", s)
+    number = r"([+-]?\d{1,12}(?:\.\d{1,8})?)"
+    operator = r"(\+|-|x|×|\*|÷|/|plus|minus|times|multiplied by|divided by|% of|percent of)"
+    match = re.fullmatch(number + r" *" + operator + r" *" + number, s)
+    if not match:
+        return None
+    a, b = Decimal(match[1]), Decimal(match[3])
+    op = match[2]
+    if op in ("+", "plus"):
+        value = a + b
+    elif op in ("-", "minus"):
+        value = a - b
+    elif op in ("/", "÷", "divided by"):
+        if not b:
+            return "Division by zero is undefined."
+        value = a / b
+    elif op in ("% of", "percent of"):
+        value = a * b / 100
+    else:
+        value = a * b
+    result = format(value, "f")
+    return result.rstrip("0").rstrip(".") if "." in result else result
 
 
 def start_apps() -> dict[str, str]:

@@ -23,7 +23,7 @@ import webview
 
 from ultron_commands import HELP_TEXT, parse as parse_command
 from ultron_ears import Shortcuts, find_wake, microphone
-from ultron_quick import Quick
+from ultron_quick import Quick, instant_answer
 import ultron_tasks as tasks
 from ultron_pill import TaskbarPill, taskbar
 from ultron_stt import STT
@@ -197,6 +197,7 @@ class Api:
         self._pill: TaskbarPill | None = None
         self._quick = Quick(STATE_DIR / "shortcuts.json")
         self._session = "ultron-" + uuid.uuid4().hex
+        self._career = tasks.CareerProfile(STATE_DIR / "job-profile.json")
         self._activity = tasks.TaskActivity(STATE_DIR / "activity.json")
         self._topics = ()
         self._run_lock = threading.Lock()
@@ -262,6 +263,8 @@ class Api:
             self._state(mode, text if mode == "paused" else "")
 
     def _busy_now(self) -> bool:
+        if self._speaking and time.time() - self._speak_since > 180:
+            self._speaking = False
         return self._running or self._speaking or self._recording
 
     # ---------- where things go on screen (physical px) ----------
@@ -404,6 +407,12 @@ class Api:
             self._idle()
             self._note("Ultron is paused or off. Type resume to turn it on.")
             return
+        answer = instant_answer(text)
+        if answer is not None:
+            self._note(answer)
+            if speak and not self._busy_now():
+                self._say(answer)
+            return
         if text.lower() in ("task history", "vault activity", "clear task history"):
             if text.lower() == "clear task history":
                 self._activity.rows.clear()
@@ -415,7 +424,7 @@ class Api:
                 self._expand(True)
             return
         try:
-            note = self._quick.manage(text)
+            note = self._career.manage(text) or self._quick.manage(text)
             if note is None:
                 actions = self._quick.plan(text)
                 if actions:
@@ -427,7 +436,8 @@ class Api:
                 if not self._busy_now():
                     self._idle()
                 self._note(note)
-                if text.lower() in ("my shortcuts", "list shortcuts", "show shortcuts", "what have you learned"):
+                if text.lower() in ("my shortcuts", "list shortcuts", "show shortcuts", "what have you learned",
+                                   "my job profile", "show job profile"):
                     self.open()
                     self._expand(True)
                 self._js("setSuggestions", self._quick.suggestions())
@@ -462,7 +472,7 @@ class Api:
         instructions += "\n" + tasks.instructions(topics, HERE)
         if topics:
             self._js("task", " · ".join(topics))
-        history = self._history[-30:]
+        history = self._career.context(topics) + self._history[-30:]
         if self._last_action and tasks.FOLLOWUP.match(text):
             history = history + [{"role": "assistant", "content": "Recent local dispatch: " + self._last_action}]
         self._last_action = ""

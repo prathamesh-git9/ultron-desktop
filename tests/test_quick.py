@@ -177,3 +177,28 @@ def test_gateway_receives_whole_request_and_review_stays_inline(api, monkeypatch
     assert payload["input"] == original and "WhatsApp Web" in payload["instructions"]
     assert api._history[-1]["content"] == "Awaiting review."
     assert not api._card_open and not api._running
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("What is 17 times 23?", "391"), ("calculate 12.5% of 240", "30"),
+    ("2.4 minus 1.6", "0.8"), ("-4 x 8", "-32"), ("3/0", "Division by zero is undefined."),
+    ("open calculator and do 2+3", None), ("2+3 then tell Alex", None),
+    ("__import__('os')", None), ("What is the time in New York?", None),
+])
+def test_local_answers(text, expected):
+    from ultron_quick import instant_answer
+    assert instant_answer(text) == expected
+
+
+def test_profile_is_scoped_and_can_be_cleared(tmp_path):
+    path = tmp_path / "profile.json"
+    profile = tasks.CareerProfile(path)
+    profile.manage("remember my target role is DevOps engineer")
+    profile.manage("remember my job location is Dublin")
+    profile = tasks.CareerProfile(path)
+    assert not profile.context(("WhatsApp",))
+    assert "Dublin" in profile.context(("Careers",))[0]["content"]
+    assert "DevOps engineer" in profile.manage("my job profile")
+    assert "existing" in profile.manage("my cv path is https://fake.example/test.pdf")
+    profile.manage("forget my job profile")
+    assert not tasks.CareerProfile(path).context(("Careers",))

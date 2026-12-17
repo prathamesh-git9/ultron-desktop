@@ -155,7 +155,7 @@ def main() -> None:
     check("no confirmation window", not s["card_open"] and not s["card_visible"])
 
     # -- a real question through the gateway
-    reply, secs = ask("What is 17 times 23? Reply with only the number.")
+    reply, secs = ask("Use no tools. What is 17 times 23? Reply with only the number.")
     check("typed question answered", "391" in reply, f"{secs:.1f}s, reply={reply[:60]!r}")
 
     # -- an interrupt while it works
